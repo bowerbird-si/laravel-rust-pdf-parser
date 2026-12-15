@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-pdf-parser-conformance",
+    "description": "The PHP oracle for laravel-rust-pdf-parser's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "smalot/pdfparser": "v2.15.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
