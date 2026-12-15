@@ -1,0 +1,145 @@
+{
+    "group": "document",
+    "cases": [
+        {
+            "id": "document-text-simple-hello",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "simple_hello.pdf" },
+            "notes": "Single-page plain text extraction"
+        },
+        {
+            "id": "document-text-multipage-all",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "multipage.pdf" },
+            "notes": "Multi-page extraction joins non-empty trimmed pages with double newline and skips empty pages"
+        },
+        {
+            "id": "document-text-multipage-limit-1",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "multipage.pdf", "page_limit": 1 },
+            "notes": "Positive pageLimit truncates to first page"
+        },
+        {
+            "id": "document-text-multipage-limit-2",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "multipage.pdf", "page_limit": 2 },
+            "notes": "pageLimit=2 includes page 1 and empty page 2"
+        },
+        {
+            "id": "document-text-multipage-limit-0",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "multipage.pdf", "page_limit": 0 },
+            "notes": "Non-positive pageLimit extracts all pages"
+        },
+        {
+            "id": "document-pages-nested-tree",
+            "ability": "document.get_pages",
+            "op": "document.get_pages_summary",
+            "input": { "pdf": "multipage.pdf" },
+            "notes": "Deep traversal of nested Pages tree with inherited fonts from parent Pages"
+        },
+        {
+            "id": "document-pages-fallback-page-only",
+            "ability": "document.get_pages",
+            "op": "document.get_pages_summary",
+            "input": { "pdf": "no_catalog_pages_fallback.pdf" },
+            "notes": "Falls back to /Type /Page objects when Catalog and Pages are absent"
+        },
+        {
+            "id": "document-pages-missing-catalog",
+            "ability": "document.get_pages",
+            "op": "document.get_pages_summary",
+            "input": { "pdf": "missing_catalog_error.pdf" },
+            "notes": "Throws MissingCatalogException when no Catalog, Pages, or Page exists"
+        },
+        {
+            "id": "document-pages-cyclic-tree",
+            "ability": "document.get_pages",
+            "op": "document.get_pages_summary",
+            "input": { "pdf": "cyclic_pages.pdf" },
+            "notes": "Self-referential Pages /Kids cycle terminates cleanly and returns valid pages"
+        },
+        {
+            "id": "document-objects-summary",
+            "ability": "document.get_objects",
+            "op": "parser.parse_content_summary",
+            "input": { "pdf": "simple_hello.pdf" },
+            "notes": "Object list keyed by obj_gen"
+        },
+        {
+            "id": "document-object-by-id-present",
+            "ability": "document.get_object_by_id",
+            "op": "document.get_object_by_id",
+            "input": { "pdf": "simple_hello.pdf", "id": "4_0" },
+            "notes": "Lookup existing indirect object by id"
+        },
+        {
+            "id": "document-object-by-id-missing",
+            "ability": "document.get_object_by_id",
+            "op": "document.get_object_by_id",
+            "input": { "pdf": "simple_hello.pdf", "id": "999_0" },
+            "notes": "Lookup missing indirect object returns null"
+        },
+        {
+            "id": "document-objects-by-type-font",
+            "ability": "document.get_objects_by_type",
+            "op": "document.get_objects_by_type",
+            "input": { "pdf": "encoding_differences.pdf", "type": "Font" },
+            "notes": "Filter objects by /Type"
+        },
+        {
+            "id": "document-objects-by-type-subtype",
+            "ability": "document.get_objects_by_type",
+            "op": "document.get_objects_by_type",
+            "input": { "pdf": "xobject_form.pdf", "type": "XObject", "subtype": "Form" },
+            "notes": "Filter objects by /Type and /Subtype"
+        },
+        {
+            "id": "document-objects-by-type-absent",
+            "ability": "document.get_objects_by_type",
+            "op": "document.get_objects_by_type",
+            "input": { "pdf": "simple_hello.pdf", "type": "XObject" },
+            "notes": "Querying absent type returns false and empty list"
+        },
+        {
+            "id": "document-dictionary-index",
+            "ability": "document.get_dictionary",
+            "op": "document.get_dictionary_keys",
+            "input": { "pdf": "xobject_form.pdf" },
+            "notes": "Two-level type/subtype dictionary index"
+        },
+        {
+            "id": "document-fonts-and-first",
+            "ability": "document.get_fonts",
+            "op": "document.get_fonts_summary",
+            "input": { "pdf": "encoding_differences.pdf" },
+            "notes": "List all document fonts and first font"
+        },
+        {
+            "id": "document-fonts-empty",
+            "ability": "document.get_fonts",
+            "op": "document.get_fonts_summary",
+            "input": { "pdf": "missing_catalog_error.pdf" },
+            "notes": "getFirstFont returns null when document has no fonts"
+        },
+        {
+            "id": "document-trailer-classic",
+            "ability": "document.get_trailer",
+            "op": "document.get_trailer",
+            "input": { "pdf": "simple_hello.pdf" },
+            "notes": "Classic trailer exposes Size, Root, Info, and ID"
+        },
+        {
+            "id": "document-trailer-xref-stream",
+            "ability": "document.get_trailer",
+            "op": "document.get_trailer",
+            "input": { "pdf": "xref_stream_png_up.pdf" },
+            "notes": "XRef stream dictionary populates trailer fields"
+        }
+    ]
+}

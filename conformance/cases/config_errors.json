@@ -1,0 +1,134 @@
+{
+    "group": "config_errors",
+    "cases": [
+        {
+            "id": "config-all-defaults",
+            "ability": "config.pdf_whitespaces",
+            "op": "config.defaults",
+            "input": {},
+            "notes": "Records all 9 Config default values in PHP v2.15.0"
+        },
+        {
+            "id": "config-retain-image-true",
+            "ability": "config.retain_image_content",
+            "op": "document.get_object_by_id",
+            "input": { "pdf": "xobject_form.pdf", "id": "7_0", "config": { "retain_image_content": true } },
+            "notes": "retainImageContent=true keeps raw 4-byte image payload"
+        },
+        {
+            "id": "config-retain-image-false",
+            "ability": "config.retain_image_content",
+            "op": "document.get_object_by_id",
+            "input": { "pdf": "xobject_form.pdf", "id": "7_0", "config": { "retain_image_content": false } },
+            "notes": "retainImageContent=false discards image payload (null content)"
+        },
+        {
+            "id": "config-decode-memory-limit-allows",
+            "ability": "config.decode_memory_limit",
+            "op": "document.get_object_by_id",
+            "input": {
+                "pdf": "decompress_limit_test.pdf",
+                "id": "4_0",
+                "cfg": { "ignore_filter_decoding_errors": false },
+                "config": { "decode_memory_limit": 10000 }
+            },
+            "notes": "4096-byte stream succeeds when decodeMemoryLimit=10000"
+        },
+        {
+            "id": "config-decode-memory-limit-caps",
+            "ability": "config.decode_memory_limit",
+            "op": "document.get_object_by_id",
+            "input": {
+                "pdf": "decompress_limit_test.pdf",
+                "id": "4_0",
+                "cfg": { "ignore_filter_decoding_errors": false },
+                "config": { "decode_memory_limit": 100 }
+            },
+            "notes": "4096-byte stream is capped/rejected when decodeMemoryLimit=100"
+        },
+        {
+            "id": "config-max-nesting-depth-default",
+            "ability": "config.max_nesting_depth",
+            "op": "parser.parse_content_summary",
+            "input": { "pdf": "deep_nested_array.pdf" },
+            "notes": "40-level nested array parses cleanly under default maxNestingDepth=5000"
+        },
+        {
+            "id": "config-max-nesting-depth-tight",
+            "ability": "config.max_nesting_depth",
+            "op": "parser.parse_content_summary",
+            "input": { "pdf": "deep_nested_array.pdf", "config": { "max_nesting_depth": 5 } },
+            "notes": "Tight maxNestingDepth=5 skips deeper containers without failing parse of surrounding objects"
+        },
+        {
+            "id": "parser-corrupt-flate-ignored-by-default",
+            "ability": "parser.cfg.ignore_filter_decoding_errors",
+            "op": "parser.parse_content_only",
+            "input": { "pdf": "corrupt_flate_stream.pdf" },
+            "notes": "Default ignore_filter_decoding_errors=true tolerates corrupt FlateDecode stream"
+        },
+        {
+            "id": "parser-corrupt-flate-strict-error",
+            "ability": "parser.cfg.ignore_filter_decoding_errors",
+            "op": "parser.parse_content_only",
+            "input": { "pdf": "corrupt_flate_stream.pdf", "cfg": { "ignore_filter_decoding_errors": false } },
+            "notes": "ignore_filter_decoding_errors=false raises exception on corrupt FlateDecode stream"
+        },
+        {
+            "id": "parser-unsupported-filter-in-pdf",
+            "ability": "parser.cfg.ignore_missing_filter_decoders",
+            "op": "document.get_text",
+            "input": { "pdf": "unsupported_filter_stream.pdf" },
+            "notes": "PDF containing DCTDecode image parses cleanly and extracts text"
+        },
+        {
+            "id": "parser-parse-file-simple",
+            "ability": "parser.parse_file",
+            "op": "parser.parse_file_text",
+            "input": { "pdf": "simple_hello.pdf" },
+            "notes": "Parser::parseFile reads synthetic PDF from disk and extracts text"
+        },
+        {
+            "id": "parser-error-empty-input",
+            "ability": "parser.parse_content",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "" },
+            "notes": "Empty input raises EmptyPdfException"
+        },
+        {
+            "id": "parser-error-missing-header",
+            "ability": "parser.parse_content",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "This is not a PDF file" },
+            "notes": "Input without %PDF- raises MissingPdfHeaderException"
+        },
+        {
+            "id": "parser-error-missing-startxref",
+            "ability": "xref.table",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n" },
+            "notes": "Missing startxref raises exception"
+        },
+        {
+            "id": "parser-error-startxref-out-of-bounds",
+            "ability": "xref.table",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "%PDF-1.4\nstartxref\n999999\n%%EOF\n" },
+            "notes": "startxref offset past EOF raises exception"
+        },
+        {
+            "id": "parser-error-missing-trailer",
+            "ability": "xref.table",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "%PDF-1.4\nxref\n0 1\n0000000000 65535 f \nstartxref\n9\n%%EOF\n" },
+            "notes": "Classic xref table without trailer raises exception"
+        },
+        {
+            "id": "parser-error-empty-object-list",
+            "ability": "parser.parse_content",
+            "op": "parser.parse_content_only",
+            "input": { "raw": "%PDF-1.4\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 >>\nstartxref\n9\n%%EOF\n" },
+            "notes": "PDF with zero in-use objects raises empty object list exception"
+        }
+    ]
+}

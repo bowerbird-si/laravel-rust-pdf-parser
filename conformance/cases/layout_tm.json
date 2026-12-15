@@ -1,0 +1,86 @@
+{
+    "group": "layout_tm",
+    "cases": [
+        {
+            "id": "layout-text-positioning",
+            "ability": "page.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "text_layout_positioning.pdf" },
+            "notes": "Positional whitespace inserts tab for wide X gap and newline for Y step"
+        },
+        {
+            "id": "layout-data-tm-default",
+            "ability": "page.get_data_tm",
+            "op": "page.get_data_tm",
+            "input": { "pdf": "text_layout_positioning.pdf", "page_index": 0 },
+            "notes": "getDataTm returns 6-element transformation matrix and text for each text-showing operator"
+        },
+        {
+            "id": "layout-data-tm-with-font-info",
+            "ability": "config.data_tm_font_info",
+            "op": "page.get_data_tm",
+            "input": {
+                "pdf": "text_layout_positioning.pdf",
+                "page_index": 0,
+                "config": { "data_tm_font_info": true }
+            },
+            "notes": "dataTmFontInfoHasToBeIncluded appends font resource id and font size to each Tj/TJ entry"
+        },
+        {
+            "id": "layout-text-xy-by-y",
+            "ability": "page.get_text_xy",
+            "op": "page.get_text_xy",
+            "input": { "pdf": "text_layout_positioning.pdf", "page_index": 0, "x": null, "y": 720, "x_error": 0, "y_error": 1 },
+            "notes": "getTextXY with x=null filters all text items on the same horizontal row"
+        },
+        {
+            "id": "layout-text-xy-by-x",
+            "ability": "page.get_text_xy",
+            "op": "page.get_text_xy",
+            "input": { "pdf": "text_layout_positioning.pdf", "page_index": 0, "x": 60, "y": null, "x_error": 1, "y_error": 0 },
+            "notes": "getTextXY with y=null filters all text items in the same vertical column"
+        },
+        {
+            "id": "layout-text-xy-exact-box",
+            "ability": "page.get_text_xy",
+            "op": "page.get_text_xy",
+            "input": { "pdf": "text_layout_positioning.pdf", "page_index": 0, "x": 260, "y": 720, "x_error": 5, "y_error": 5 },
+            "notes": "getTextXY with both x and y filters within bounding box tolerance"
+        },
+        {
+            "id": "layout-text-xy-both-null",
+            "ability": "page.get_text_xy",
+            "op": "page.get_text_xy",
+            "input": { "pdf": "text_layout_positioning.pdf", "page_index": 0, "x": null, "y": null },
+            "notes": "getTextXY returns empty array when both x and y are null"
+        },
+        {
+            "id": "layout-tj-spacing-default",
+            "ability": "config.font_space_limit",
+            "op": "document.get_text",
+            "input": { "pdf": "text_spacing_tj.pdf" },
+            "notes": "Default fontSpaceLimit=-50 inserts spaces for TJ adjustments strictly less than -50"
+        },
+        {
+            "id": "layout-tj-spacing-limit-neg20",
+            "ability": "config.font_space_limit",
+            "op": "document.get_text",
+            "input": { "pdf": "text_spacing_tj.pdf", "config": { "font_space_limit": -20 } },
+            "notes": "fontSpaceLimit=-20 also splits at -30 adjustment"
+        },
+        {
+            "id": "layout-tj-spacing-limit-neg100",
+            "ability": "config.font_space_limit",
+            "op": "document.get_text",
+            "input": { "pdf": "text_spacing_tj.pdf", "config": { "font_space_limit": -100 } },
+            "notes": "fontSpaceLimit=-100 suppresses split at -60 while keeping -200"
+        },
+        {
+            "id": "layout-tj-spacing-limit-neg250",
+            "ability": "config.font_space_limit",
+            "op": "document.get_text",
+            "input": { "pdf": "text_spacing_tj.pdf", "config": { "font_space_limit": -250 } },
+            "notes": "fontSpaceLimit=-250 joins all fragments without space"
+        }
+    ]
+}

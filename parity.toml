@@ -24,19 +24,437 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 144
 source = "self"
 
 [parity]
 level = "partial"
 verified = 2026-12-15
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# Shared 71-row ability matrix covering 100% of smalot/pdfparser v2.15.0 public API.
+# All rows start `planned` in the spec commit; the independent implementers mark each row
+# `covered` (with named tests/cases) or `diverged` (with a reviewed reason).
+
+# --- Parser & Input (5) ---
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of smalot/pdfparser"
+id = "parser.parse_content"
+upstream = "Parser::parseContent(string $content): Document"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.parse_file"
+upstream = "Parser::parseFile(string $filename): Document"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.get_config"
+upstream = "Parser::getConfig(): Config"
+status = "planned"
+
+[[ability]]
+id = "parser.cfg.ignore_filter_decoding_errors"
+upstream = "Parser::__construct(['ignore_filter_decoding_errors' => bool])"
+status = "planned"
+
+[[ability]]
+id = "parser.cfg.ignore_missing_filter_decoders"
+upstream = "Parser::__construct(['ignore_missing_filter_decoders' => bool])"
+status = "planned"
+
+# --- Configuration Options (9) ---
+
+[[ability]]
+id = "config.font_space_limit"
+upstream = "Config::getFontSpaceLimit() / setFontSpaceLimit(int = -50)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.horizontal_offset"
+upstream = "Config::getHorizontalOffset() / setHorizontalOffset(string = ' ')"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.pdf_whitespaces"
+upstream = "Config::getPdfWhitespaces() / setPdfWhitespaces(string)"
+status = "planned"
+
+[[ability]]
+id = "config.pdf_whitespaces_regex"
+upstream = "Config::getPdfWhitespacesRegex() / setPdfWhitespacesRegex(string)"
+status = "planned"
+
+[[ability]]
+id = "config.retain_image_content"
+upstream = "Config::getRetainImageContent() / setRetainImageContent(bool = true)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.decode_memory_limit"
+upstream = "Config::getDecodeMemoryLimit() / setDecodeMemoryLimit(int = 0)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.max_nesting_depth"
+upstream = "Config::getMaxNestingDepth() / setMaxNestingDepth(int = 5000)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.data_tm_font_info"
+upstream = "Config::getDataTmFontInfoHasToBeIncluded() / setDataTmFontInfoHasToBeIncluded(bool = false)"
+status = "planned"
+
+[[ability]]
+id = "config.ignore_encryption"
+upstream = "Config::getIgnoreEncryption() / setIgnoreEncryption(bool = false)"
+status = "planned"
+
+# --- Cross-Reference, Trailer & Object Streams (6) ---
+
+[[ability]]
+id = "xref.table"
+upstream = "Cross-reference table, /Prev incremental chains, and trailer dictionary"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.stream"
+upstream = "Cross-reference streams (/Type /XRef, /W, /Index, /Prev, entry types 0/1/2)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.stream.png_predictor"
+upstream = "Cross-reference stream PNG predictors (/DecodeParms /Predictor 10-14, /Columns)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.object_stream"
+upstream = "Compressed object streams (/Type /ObjStm, /N, /First)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.line_endings"
+upstream = "Leading bytes before %PDF- and CRLF-to-LF xref offset fallback"
+status = "planned"
+
+[[ability]]
+id = "xref.encryption_detection"
+upstream = "Reject documents with trailer /Encrypt entry unless ignoreEncryption is set"
+status = "planned"
+core = true
+
+# --- Stream Filters (7) ---
+
+[[ability]]
+id = "filter.flate"
+upstream = "FilterHelper::decodeFilter('FlateDecode', $data, $limit)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.lzw"
+upstream = "FilterHelper::decodeFilter('LZWDecode', $data, $limit)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.ascii_hex"
+upstream = "FilterHelper::decodeFilter('ASCIIHexDecode', $data)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.ascii85"
+upstream = "FilterHelper::decodeFilter('ASCII85Decode', $data)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.run_length"
+upstream = "FilterHelper::decodeFilter('RunLengthDecode', $data, $limit)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.chain"
+upstream = "Chained /Filter arrays, indirect /Filter resolution, and /Length truncation"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.unsupported"
+upstream = "FilterHelper::getAvailableFilters() and unimplemented/unknown filter handling"
+status = "planned"
+
+# --- Document API & Metadata (11) ---
+
+[[ability]]
+id = "document.get_text"
+upstream = "Document::getText(?int $pageLimit = null): string"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_pages"
+upstream = "Document::getPages() and Pages::getPages(bool $deep = false)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_details"
+upstream = "Document::getDetails(): array"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.xmp_metadata"
+upstream = "Document::extractXMPMetadata(string $content): void"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_objects"
+upstream = "Document::getObjects(): PDFObject[]"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_object_by_id"
+upstream = "Document::getObjectById(string $id)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_objects_by_type"
+upstream = "Document::getObjectsByType($type, $subtype) / hasObjectsByType($type, $subtype)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_dictionary"
+upstream = "Document::getDictionary(): array"
+status = "planned"
+
+[[ability]]
+id = "document.get_fonts"
+upstream = "Document::getFonts(): Font[] / Document::getFirstFont(): ?Font"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.get_trailer"
+upstream = "Document::getTrailer(): Header"
+status = "planned"
+core = true
+
+[[ability]]
+id = "document.set_objects_and_trailer"
+upstream = "Document::setObjects() / setTrailer() / init()"
+status = "planned"
+
+# --- Page & Content Stream Extraction (14) ---
+
+[[ability]]
+id = "page.get_text"
+upstream = "Page::getText(?Page $page = null): string"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_text_array"
+upstream = "Page::getTextArray(?Page $page = null): array"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_details"
+upstream = "Page::getDetails(bool $deep = true): array"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_fonts"
+upstream = "Page::getFonts() / Page::getFont(string $id)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_xobjects"
+upstream = "Page::getXObjects() / Page::getXObject(string $id)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.xobject_form"
+upstream = "Form XObject (Do operator) text extraction with cycle/DAG guard and Image skip"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.marked_content.actual_text"
+upstream = "Marked-content BDC /ActualText ... EMC replacement"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.marked_content.reversed_chars"
+upstream = "Marked-content BMC /ReversedChars ... EMC character reversal"
+status = "planned"
+
+[[ability]]
+id = "page.inline_images"
+upstream = "Inline image block (BI ... ID ... EI) skipping without corrupting literal strings"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_data_tm"
+upstream = "Page::getDataTm(?array $dataCommands = null): array"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_text_xy"
+upstream = "Page::getTextXY(?float $x, ?float $y, float $xError = 0, float $yError = 0): array"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page.get_page_number"
+upstream = "Page::getPageNumber(): int"
+status = "planned"
+
+[[ability]]
+id = "page.extract_raw_and_commands"
+upstream = "Page::extractRawData() / extractDecodedRawData() / getDataCommands()"
+status = "planned"
+
+[[ability]]
+id = "page.fpdf_compat"
+upstream = "Page::isFpdf() / getPDFObjectForFpdf() / createPDFObjectForFpdf() / createPageForFpdf()"
+status = "planned"
+
+# --- Fonts, Encodings & Text Decoding (12) ---
+
+[[ability]]
+id = "font.metadata"
+upstream = "Font::getName() / getType() / getDetails()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.tounicode_cmap"
+upstream = "Font::loadTranslateTable() (codespacerange, bfchar, bfrange)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.encoding.standard_names"
+upstream = "Predefined /Encoding names (WinAnsiEncoding, MacRomanEncoding, StandardEncoding, ISOLatin1, ISOLatin9)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.encoding.differences"
+upstream = "Encoding dictionaries with /BaseEncoding and /Differences glyph-name overrides"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.decode_text"
+upstream = "Font::decodeText(array $commands, float $fontFactor = 4): string"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.decode_content"
+upstream = "Font::decodeContent(string $text): string"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.translate_char"
+upstream = "Font::translateChar(string $char, bool $useDefault = true) / setTable(array $table)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.string_helpers"
+upstream = "Font::decodeHexadecimal() / decodeOctal() / decodeEntities() / decodeUnicode() / uchr()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "font.fallback_on_control_chars"
+upstream = "Alternate-font retry when TJ/Tj output contains NUL or ASCII control bytes"
+status = "planned"
+
+[[ability]]
+id = "font.calculate_text_width"
+upstream = "Font::calculateTextWidth(string $text, ?array &$missing = null): ?float"
+status = "planned"
+
+[[ability]]
+id = "font.encoding.object"
+upstream = "Encoding::translateChar() / getDetails() / __toString()"
+status = "planned"
+
+[[ability]]
+id = "font.pdf_doc_encoding"
+upstream = "PDFDocEncoding::convertPDFDoc2UTF8(string $content): string"
+status = "planned"
+core = true
+
+# --- PDF Objects, Headers & Elements (7) ---
+
+[[ability]]
+id = "object.header"
+upstream = "Header::has() / get() / getElements() / getDetails() / parse()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.pdf_object"
+upstream = "PDFObject accessors and PDFObject::factory() subtype dispatch"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.element.primitives"
+upstream = "ElementName, ElementNumeric, ElementBoolean, ElementNull, ElementMissing"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.element.strings"
+upstream = "ElementString and ElementHexa"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.element.date"
+upstream = "ElementDate (ISO 32000-1 D: dates and alternate formats)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.element.containers"
+upstream = "ElementArray and ElementStruct"
+status = "planned"
+core = true
+
+[[ability]]
+id = "object.element.xref"
+upstream = "ElementXRef (N G R indirect references)"
 status = "planned"
 core = true

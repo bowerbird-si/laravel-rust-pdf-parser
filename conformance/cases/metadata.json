@@ -1,0 +1,49 @@
+{
+    "group": "metadata",
+    "cases": [
+        {
+            "id": "metadata-simple-info",
+            "ability": "document.get_details",
+            "op": "document.get_details",
+            "input": { "pdf": "simple_hello.pdf" },
+            "notes": "Info dictionary fields plus Pages count and ISO 8601 dates"
+        },
+        {
+            "id": "metadata-info-pdfdoc-utf16-and-xmp",
+            "ability": "document.xmp_metadata",
+            "op": "document.get_details",
+            "input": { "pdf": "metadata_info_and_xmp.pdf" },
+            "notes": "Combines PDFDocEncoding Info, UTF-16BE Info, partial/full dates, and XMP Alt/Seq/Bag/nested struct"
+        },
+        {
+            "id": "metadata-xmp-non-pdf-ignored",
+            "ability": "document.xmp_metadata",
+            "op": "document.get_details",
+            "input": { "pdf": "metadata_xmp_non_pdf_ignored.pdf" },
+            "notes": "XMP packet with dc:format != application/pdf is ignored while application/pdf packet is merged"
+        },
+        {
+            "id": "metadata-xmp-direct-merge-and-empty",
+            "ability": "document.xmp_metadata",
+            "op": "document.xmp_direct",
+            "input": {
+                "packets": [
+                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>First</dc:title><dc:description></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>",
+                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Second</dc:title><dc:language>en</dc:language></rdf:Description></rdf:RDF></x:xmpmeta>"
+                ]
+            },
+            "notes": "Multiple XMP packets merge in encounter order and empty containers become empty string"
+        },
+        {
+            "id": "metadata-xmp-malformed-xml-ignored",
+            "ability": "document.xmp_metadata",
+            "op": "document.xmp_direct",
+            "input": {
+                "packets": [
+                    "<x:xmpmeta><unclosed>"
+                ]
+            },
+            "notes": "Malformed XML packet is silently ignored without failing"
+        }
+    ]
+}

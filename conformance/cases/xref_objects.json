@@ -1,0 +1,180 @@
+{
+    "group": "xref_objects",
+    "cases": [
+        {
+            "id": "xref-incremental-text",
+            "ability": "xref.table",
+            "op": "document.get_text",
+            "input": { "pdf": "xref_incremental.pdf" },
+            "notes": "Incremental /Prev xref chain uses updated page content stream from newer revision"
+        },
+        {
+            "id": "xref-incremental-details",
+            "ability": "xref.table",
+            "op": "document.get_details",
+            "input": { "pdf": "xref_incremental.pdf" },
+            "notes": "Incremental /Prev xref chain uses updated /Info title"
+        },
+        {
+            "id": "xref-stream-plain-text",
+            "ability": "xref.stream",
+            "op": "document.get_text",
+            "input": { "pdf": "xref_stream_plain.pdf" },
+            "notes": "PDF 1.5 XRef stream with compressed ObjStm extracts page text"
+        },
+        {
+            "id": "xref-stream-plain-details",
+            "ability": "xref.object_stream",
+            "op": "document.get_details",
+            "input": { "pdf": "xref_stream_plain.pdf" },
+            "notes": "Compressed ObjStm provides Catalog and Info dictionary"
+        },
+        {
+            "id": "xref-stream-png-up-text",
+            "ability": "xref.stream.png_predictor",
+            "op": "document.get_text",
+            "input": { "pdf": "xref_stream_png_up.pdf" },
+            "notes": "PDF 1.5 XRef stream with FlateDecode and PNG Up predictor (Predictor 12, Columns 4)"
+        },
+        {
+            "id": "xref-stream-png-up-details",
+            "ability": "xref.stream.png_predictor",
+            "op": "document.get_details",
+            "input": { "pdf": "xref_stream_png_up.pdf" },
+            "notes": "XRef stream with PNG Up predictor resolves compressed Info dictionary"
+        },
+        {
+            "id": "xref-leading-junk-stripped",
+            "ability": "xref.line_endings",
+            "op": "document.get_text",
+            "input": { "pdf": "leading_junk.pdf" },
+            "notes": "Leading bytes before %PDF- header are stripped before resolving xref offsets"
+        },
+        {
+            "id": "xref-encrypted-rejected-default",
+            "ability": "xref.encryption_detection",
+            "op": "document.get_text",
+            "input": { "pdf": "encrypted_flag.pdf" },
+            "notes": "Trailer /Encrypt rejects document by default"
+        },
+        {
+            "id": "xref-encrypted-ignored-when-configured",
+            "ability": "config.ignore_encryption",
+            "op": "document.get_text",
+            "input": { "pdf": "encrypted_flag.pdf", "config": { "ignore_encryption": true } },
+            "notes": "ignoreEncryption=true allows reading unencrypted document with spurious /Encrypt flag"
+        },
+        {
+            "id": "element-date-full-tz",
+            "ability": "object.element.date",
+            "op": "element.parse",
+            "input": { "kind": "date", "raw": "(D:20261215123045+01'00')" },
+            "notes": "Full PDF date with timezone offset and apostrophes"
+        },
+        {
+            "id": "element-date-utc-z",
+            "ability": "object.element.date",
+            "op": "element.parse",
+            "input": { "kind": "date", "raw": "(D:20261215091500Z)" },
+            "notes": "PDF date with Z UTC designator"
+        },
+        {
+            "id": "element-date-utc-default",
+            "ability": "object.element.date",
+            "op": "element.parse",
+            "input": { "kind": "date", "raw": "(D:20261215080000)" },
+            "notes": "14-digit YYYYMMDDHHmmSS PDF date defaults timezone to UTC"
+        },
+        {
+            "id": "element-date-alternate-mdy",
+            "ability": "object.element.date",
+            "op": "element.parse",
+            "input": { "kind": "date", "raw": "(D:12-15-2026, 08:05:00+0000)" },
+            "notes": "Alternate M-D-YYYY HH:MM:SS+HHMM date format"
+        },
+        {
+            "id": "element-date-invalid",
+            "ability": "object.element.date",
+            "op": "element.parse",
+            "input": { "kind": "date", "raw": "(D:not-a-date)" },
+            "notes": "Invalid date returns false so parser falls back to ElementString"
+        },
+        {
+            "id": "element-string-escapes",
+            "ability": "object.element.strings",
+            "op": "element.parse",
+            "input": { "kind": "string", "raw": "(Hello \\(world\\) \\101 \\\\ end)" },
+            "notes": "Literal string unescapes parens, octal, and backslashes"
+        },
+        {
+            "id": "element-hexa-ascii",
+            "ability": "object.element.strings",
+            "op": "element.parse",
+            "input": { "kind": "hexa", "raw": "<48656C6C6F>" },
+            "notes": "2-byte hex string decodes to ASCII"
+        },
+        {
+            "id": "element-hexa-utf16be-bom",
+            "ability": "object.element.strings",
+            "op": "element.parse",
+            "input": { "kind": "hexa", "raw": "<FEFF0048006920AC>" },
+            "notes": "4-byte UTF-16BE hex string with FEFF BOM decodes to UTF-8"
+        },
+        {
+            "id": "element-name-escaped",
+            "ability": "object.element.primitives",
+            "op": "element.parse",
+            "input": { "kind": "name", "raw": "/Font#20Name" },
+            "notes": "PDF name decodes #20 hex escape"
+        },
+        {
+            "id": "element-numeric-negative-real",
+            "ability": "object.element.primitives",
+            "op": "element.parse",
+            "input": { "kind": "numeric", "raw": "-12.75" },
+            "notes": "Negative real numeric element"
+        },
+        {
+            "id": "element-boolean-true",
+            "ability": "object.element.primitives",
+            "op": "element.parse",
+            "input": { "kind": "boolean", "raw": "true" },
+            "notes": "Boolean true element"
+        },
+        {
+            "id": "element-boolean-false",
+            "ability": "object.element.primitives",
+            "op": "element.parse",
+            "input": { "kind": "boolean", "raw": "false" },
+            "notes": "Boolean false element"
+        },
+        {
+            "id": "element-null",
+            "ability": "object.element.primitives",
+            "op": "element.parse",
+            "input": { "kind": "null", "raw": "null" },
+            "notes": "Null element"
+        },
+        {
+            "id": "element-xref",
+            "ability": "object.element.xref",
+            "op": "element.parse",
+            "input": { "kind": "xref", "raw": "12 0 R" },
+            "notes": "Indirect reference normalizes to 12_0 and stringifies as #Obj#12_0"
+        },
+        {
+            "id": "element-array-nested",
+            "ability": "object.element.containers",
+            "op": "element.parse",
+            "input": { "kind": "array", "raw": "[1 (two) /Three [4 5]]" },
+            "notes": "Nested array element"
+        },
+        {
+            "id": "element-header-dict",
+            "ability": "object.header",
+            "op": "element.parse",
+            "input": { "kind": "header", "raw": "<< /Type /Page /Count 3 /MediaBox [0 0 612 792] /Nested << /Flag true >> >>" },
+            "notes": "Header::parse parses nested dictionaries and arrays"
+        }
+    ]
+}
