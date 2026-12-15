@@ -661,9 +661,25 @@ pub fn decode_predictor(data: &[u8], params: DecodeParams, limit: usize) -> Resu
     let stride = row_bytes
         .checked_add(1)
         .ok_or_else(|| PdfError::InvalidXref("Predictor stride overflow".to_owned()))?;
+    if limit > 0 && row_bytes > limit && data.len() > 1 {
+        // If even a single row exceeds the stream limit, check whether actual payload exceeds it.
+        if data.len().saturating_sub(1).min(row_bytes) > limit {
+            return Err(PdfError::LimitExceeded {
+                kind: LimitKind::DecodeMemory,
+                limit,
+            });
+        }
+    }
+    // Never allocate row buffers larger than the actual input slice or stream limit.
+    let alloc_row_bytes = row_bytes
+        .min(data.len())
+        .min(if limit > 0 { limit } else { usize::MAX });
+    if alloc_row_bytes == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
-    let mut prev_row = vec![0u8; row_bytes];
-    let mut cur_row = vec![0u8; row_bytes];
+    let mut prev_row = vec![0u8; alloc_row_bytes];
+    let mut cur_row = vec![0u8; alloc_row_bytes];
 
     for chunk in data.chunks(stride) {
         let Some((&filter_type, raw)) = chunk.split_first() else {
@@ -672,7 +688,7 @@ pub fn decode_predictor(data: &[u8], params: DecodeParams, limit: usize) -> Resu
         if raw.is_empty() {
             break;
         }
-        let usable = raw.len().min(row_bytes);
+        let usable = raw.len().min(alloc_row_bytes);
         if limit > 0 && out.len().saturating_add(usable) > limit {
             return Err(PdfError::LimitExceeded {
                 kind: LimitKind::DecodeMemory,

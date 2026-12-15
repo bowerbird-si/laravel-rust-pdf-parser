@@ -459,3 +459,38 @@ fn security_fuzz_seed_corpora_replay_without_panics() {
         let _ = extract_xmp_metadata(&bytes, &cfg);
     }
 }
+
+#[test]
+fn security_empty_pages_diamond_dag_terminates_linearly() {
+    // 40-level diamond DAG of /Pages nodes with zero /Page leaves (2^40 paths without
+    // permanent node deduplication). Must terminate instantaneously.
+    let mut objects: Vec<(u32, String)> = vec![(1, "<< /Type /Catalog /Pages 10 0 R >>".to_owned())];
+    for level in 0u32..40 {
+        let num = 10 + level;
+        if level < 39 {
+            let next = num + 1;
+            objects.push((
+                num,
+                format!("<< /Type /Pages /Kids [{next} 0 R {next} 0 R] /Count 0 >>"),
+            ));
+        } else {
+            objects.push((num, "<< /Type /Pages /Kids [] /Count 0 >>".to_owned()));
+        }
+    }
+    let pdf = build_classic_pdf(&objects, &[("Root", "1 0 R")]);
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert!(doc.get_pages().unwrap().is_empty());
+}
+
+#[test]
+fn security_png_predictor_huge_columns_does_not_oom() {
+    // Tiny 5-byte input claiming 2 billion columns must not allocate gigabytes.
+    let tiny = [0u8, 1, 2, 3, 4];
+    let params = DecodeParams {
+        predictor: 12,
+        columns: 2_000_000_000,
+        ..DecodeParams::default()
+    };
+    let out = filters::decode_predictor(&tiny, params, 4096).unwrap();
+    assert_eq!(out, vec![1, 2, 3, 4]);
+}

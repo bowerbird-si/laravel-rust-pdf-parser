@@ -410,12 +410,12 @@ impl Document {
     /// PHP equivalent: `Document::getPages()`.
     pub fn get_pages(&self) -> Result<Vec<Page<'_>>, PdfError> {
         let mut collected: Vec<(ObjectId, Vec<(String, ObjectId)>)> = Vec::new();
-        let mut ancestors = HashSet::new();
+        let mut visited_nodes = HashSet::new();
 
         // Priority 1: first `/Type /Catalog` -> `/Pages` deep traversal.
         if let Some(catalog) = self.get_objects_by_type("Catalog", None).first() {
             if let Some(pages_id) = catalog.header().get("Pages").as_xref() {
-                self.collect_pages_recursive(pages_id, &[], true, 0, &mut ancestors, &mut collected);
+                self.collect_pages_recursive(pages_id, &[], true, 0, &mut visited_nodes, &mut collected);
             }
             if !collected.is_empty() {
                 return Ok(self.wrap_pages(collected));
@@ -426,7 +426,7 @@ impl Document {
         let pages_objs = self.get_objects_by_type("Pages", None);
         if !pages_objs.is_empty() {
             for p_obj in pages_objs {
-                self.collect_pages_recursive(p_obj.id(), &[], true, 0, &mut ancestors, &mut collected);
+                self.collect_pages_recursive(p_obj.id(), &[], true, 0, &mut visited_nodes, &mut collected);
             }
             return Ok(self.wrap_pages(collected));
         }
@@ -451,8 +451,8 @@ impl Document {
     #[must_use]
     pub fn get_pages_from_node(&self, pages_id: ObjectId, deep: bool) -> Vec<Page<'_>> {
         let mut collected = Vec::new();
-        let mut ancestors = HashSet::new();
-        self.collect_pages_recursive(pages_id, &[], deep, 0, &mut ancestors, &mut collected);
+        let mut visited_nodes = HashSet::new();
+        self.collect_pages_recursive(pages_id, &[], deep, 0, &mut visited_nodes, &mut collected);
         self.wrap_pages(collected)
     }
 
@@ -462,13 +462,15 @@ impl Document {
         inherited_fonts: &[(String, ObjectId)],
         deep: bool,
         depth: usize,
-        ancestors: &mut HashSet<ObjectId>,
+        visited_nodes: &mut HashSet<ObjectId>,
         out: &mut Vec<(ObjectId, Vec<(String, ObjectId)>)>,
     ) {
         if depth > self.config.max_page_tree_depth() || out.len() >= self.config.max_objects() {
             return;
         }
-        if !ancestors.insert(node_id) {
+        // Permanently mark each visited `/Pages` node so both cycles and empty diamond DAGs
+        // terminate in O(V) time.
+        if !visited_nodes.insert(node_id) {
             return;
         }
 
@@ -487,6 +489,9 @@ impl Document {
 
                 let kids = self.resolve_kids_array(obj.header().get("Kids"));
                 for kid_id in kids {
+                    if out.len() >= self.config.max_objects() {
+                        break;
+                    }
                     if let Some(kid_obj) = self.get_object_by_id(kid_id) {
                         let kid_type = kid_obj.header().get("Type").as_name().unwrap_or("");
                         if kid_type == "Page" {
@@ -497,7 +502,7 @@ impl Document {
                                 &effective_fonts,
                                 true,
                                 depth + 1,
-                                ancestors,
+                                visited_nodes,
                                 out,
                             );
                         }
@@ -505,8 +510,6 @@ impl Document {
                 }
             }
         }
-
-        ancestors.remove(&node_id);
     }
 
     fn resolve_kids_array(&self, el: &Element) -> Vec<ObjectId> {
