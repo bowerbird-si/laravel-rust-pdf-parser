@@ -1,0 +1,58 @@
+# Configuration
+
+Configure text spacing heuristics, image retention, stream filter error handling, and resource caps through `Config` or `PdfParserConfig`.
+
+## Why limits are enabled by default
+
+PDF files often arrive from external uploads and third-party generators. Unbounded decompression or deeply nested structures can exhaust heap memory or CPU. Every limit in `Config` starts with a bounded default that fits typical documents while stopping crafted inputs with `PdfError::LimitExceeded`.
+
+## Core `Config` options
+
+Build a `Config` with chained `with_*` methods and pass it to `Parser::with_config`.
+
+| Method | Env key (Laravel adapter) | Default | Effect |
+| --- | --- | --- | --- |
+| `with_font_space_limit(i32)` | `PDF_PARSER_FONT_SPACE_LIMIT` | `-50` | Threshold in thousandths of a text-space unit for inserting a word space in `TJ` kerning arrays. |
+| `with_horizontal_offset(String)` | `PDF_PARSER_HORIZONTAL_OFFSET` | `" "` | Horizontal offset separator string stored in configuration. |
+| `with_retain_image_content(bool)` | `PDF_PARSER_RETAIN_IMAGE_CONTENT` | `true` | When `false`, skips decoding and storing `/Type /XObject /Subtype /Image` stream bytes. |
+| `with_decode_memory_limit(usize)` | `PDF_PARSER_DECODE_MEMORY_LIMIT` | `67_108_864` (64 MiB) | Maximum decompressed bytes per stream (`0` disables the cap). |
+| `with_max_total_decoded_bytes(usize)` | `PDF_PARSER_MAX_TOTAL_DECODED_BYTES` | `268_435_456` (256 MiB) | Cumulative decoded byte cap across all streams in one document (`0` disables). |
+| `with_max_input_bytes(usize)` | `PDF_PARSER_MAX_INPUT_BYTES` | `268_435_456` (256 MiB) | Maximum raw PDF input slice size (`0` disables). |
+| `with_max_nesting_depth(usize)` | `PDF_PARSER_MAX_NESTING_DEPTH` | `5000` | Maximum nesting depth for arrays `[...]` and dictionaries `<< ... >>`; deeper containers are skipped cleanly. |
+| `with_data_tm_font_info(bool)` | `PDF_PARSER_DATA_TM_FONT_INFO` | `false` | Appends active font resource ID and font size to `Page::get_data_tm()` entries. |
+| `with_ignore_encryption(bool)` | `PDF_PARSER_IGNORE_ENCRYPTION` | `false` | Allows reading unencrypted documents that carry a spurious `/Encrypt` trailer entry. |
+| `with_ignore_filter_decoding_errors(bool)` | `PDF_PARSER_IGNORE_FILTER_DECODING_ERRORS` | `true` | When `false`, aborts parsing on corrupt filter streams instead of keeping raw bytes. |
+| `with_ignore_missing_filter_decoders(bool)` | `PDF_PARSER_IGNORE_MISSING_FILTER_DECODERS` | `true` | When `false`, fails on unimplemented image/crypt filters (`DCTDecode`, `JPXDecode`, etc.). |
+
+## Structural security caps
+
+These caps protect against quadratic CPU exhaustion and malformed object graphs:
+
+| Method | Default | Guarded structure |
+| --- | --- | --- |
+| `with_max_xref_entries(usize)` | `1_000_000` | Total cross-reference entries per document |
+| `with_max_objects(usize)` | `500_000` | Total indirect objects including `/ObjStm` expansions |
+| `with_max_xref_sections(usize)` | `1024` | `/Prev` incremental cross-reference hops |
+| `with_max_indirection_depth(usize)` | `64` | Chained indirect object reference lookups |
+| `with_max_page_tree_depth(usize)` | `1024` | Nested `/Pages` tree depth |
+| `with_max_bfrange_span(usize)` | `65_536` | Single `beginbfrange` range span in `ToUnicode` CMaps |
+| `with_max_cmap_entries(usize)` | `131_072` | Total CMap translation entries per font |
+| `with_max_xmp_bytes(usize)` | `4_194_304` (4 MiB) | Maximum XMP metadata XML packet size |
+| `with_max_xmp_depth(usize)` | `128` | Maximum XMP XML element nesting depth |
+| `with_max_xmp_nodes(usize)` | `10_000` | Maximum XMP XML element count per packet |
+
+## Choosing a profile for uploaded PDFs
+
+For untrusted user uploads in a web service, drop image payloads and tighten the per-stream and total decode caps:
+
+```rust
+use laravel_rust_pdf_parser::{Config, Parser};
+
+let config = Config::new()
+    .with_retain_image_content(false)
+    .with_max_input_bytes(20 * 1024 * 1024)
+    .with_decode_memory_limit(8 * 1024 * 1024)
+    .with_max_total_decoded_bytes(32 * 1024 * 1024);
+
+let _parser = Parser::with_config(config);
+```

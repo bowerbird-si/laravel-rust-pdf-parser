@@ -28,433 +28,762 @@ count = 144
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-15
 
 # Shared 71-row ability matrix covering 100% of smalot/pdfparser v2.15.0 public API.
-# All rows start `planned` in the spec commit; the independent implementers mark each row
-# `covered` (with named tests/cases) or `diverged` (with a reviewed reason).
 
 # --- Parser & Input (5) ---
 
 [[ability]]
 id = "parser.parse_content"
 upstream = "Parser::parseContent(string $content): Document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/config_errors.json#parser-error-empty-input",
+    "conformance/cases/config_errors.json#parser-error-missing-header",
+    "conformance/cases/config_errors.json#parser-error-empty-object-list",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_config_errors_group",
+]
 
 [[ability]]
 id = "parser.parse_file"
 upstream = "Parser::parseFile(string $filename): Document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/config_errors.json#parser-parse-file-simple",
+    "crates/laravel-rust-pdf-parser/tests/framework.rs::provider_resolves_configured_parser_and_extracts_text",
+]
 
 [[ability]]
 id = "parser.get_config"
 upstream = "Parser::getConfig(): Config"
-status = "planned"
+status = "covered"
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::parser_get_config_and_horizontal_offset_and_whitespaces",
+]
 
 [[ability]]
 id = "parser.cfg.ignore_filter_decoding_errors"
 upstream = "Parser::__construct(['ignore_filter_decoding_errors' => bool])"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/config_errors.json#parser-corrupt-flate-ignored-by-default",
+    "conformance/cases/config_errors.json#parser-corrupt-flate-strict-error",
+]
 
 [[ability]]
 id = "parser.cfg.ignore_missing_filter_decoders"
 upstream = "Parser::__construct(['ignore_missing_filter_decoders' => bool])"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/config_errors.json#parser-unsupported-filter-in-pdf",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::parser_strict_missing_filter_decoder_errors_on_dct",
+]
 
 # --- Configuration Options (9) ---
 
 [[ability]]
 id = "config.font_space_limit"
 upstream = "Config::getFontSpaceLimit() / setFontSpaceLimit(int = -50)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/layout_tm.json#layout-tj-spacing-default",
+    "conformance/cases/layout_tm.json#layout-tj-spacing-limit-neg20",
+    "conformance/cases/layout_tm.json#layout-tj-spacing-limit-neg100",
+    "conformance/cases/layout_tm.json#layout-tj-spacing-limit-neg250",
+]
 
 [[ability]]
 id = "config.horizontal_offset"
 upstream = "Config::getHorizontalOffset() / setHorizontalOffset(string = ' ')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::parser_get_config_and_horizontal_offset_and_whitespaces",
+]
 
 [[ability]]
 id = "config.pdf_whitespaces"
 upstream = "Config::getPdfWhitespaces() / setPdfWhitespaces(string)"
-status = "planned"
+status = "covered"
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::parser_get_config_and_horizontal_offset_and_whitespaces",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_config_errors_group",
+]
 
 [[ability]]
 id = "config.pdf_whitespaces_regex"
 upstream = "Config::getPdfWhitespacesRegex() / setPdfWhitespacesRegex(string)"
-status = "planned"
+status = "covered"
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::parser_get_config_and_horizontal_offset_and_whitespaces",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_config_errors_group",
+]
 
 [[ability]]
 id = "config.retain_image_content"
 upstream = "Config::getRetainImageContent() / setRetainImageContent(bool = true)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/config_errors.json#config-retain-image-true",
+    "conformance/cases/config_errors.json#config-retain-image-false",
+]
 
 [[ability]]
 id = "config.decode_memory_limit"
 upstream = "Config::getDecodeMemoryLimit() / setDecodeMemoryLimit(int = 0)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Defaults to 64 MiB per stream (plus a 256 MiB cumulative per-document cap) instead of PHP's unlimited 0 to stop decompression bombs by default (ADR 0002); explicit limits including 0 are honoured."
+tests = [
+    "conformance/cases/config_errors.json#config-decode-memory-limit-allows",
+    "conformance/cases/config_errors.json#config-decode-memory-limit-caps",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_flate_decompression_bomb_stops_at_limit",
+]
 
 [[ability]]
 id = "config.max_nesting_depth"
 upstream = "Config::getMaxNestingDepth() / setMaxNestingDepth(int = 5000)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/config_errors.json#config-max-nesting-depth-default",
+    "conformance/cases/config_errors.json#config-max-nesting-depth-tight",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_deep_nesting_and_many_comments_do_not_stack_overflow",
+]
 
 [[ability]]
 id = "config.data_tm_font_info"
 upstream = "Config::getDataTmFontInfoHasToBeIncluded() / setDataTmFontInfoHasToBeIncluded(bool = false)"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/layout_tm.json#layout-data-tm-with-font-info",
+]
 
 [[ability]]
 id = "config.ignore_encryption"
 upstream = "Config::getIgnoreEncryption() / setIgnoreEncryption(bool = false)"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/xref_objects.json#xref-encrypted-ignored-when-configured",
+]
 
 # --- Cross-Reference, Trailer & Object Streams (6) ---
 
 [[ability]]
 id = "xref.table"
 upstream = "Cross-reference table, /Prev incremental chains, and trailer dictionary"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#xref-incremental-text",
+    "conformance/cases/xref_objects.json#xref-incremental-details",
+    "conformance/cases/config_errors.json#parser-error-missing-startxref",
+    "conformance/cases/config_errors.json#parser-error-startxref-out-of-bounds",
+    "conformance/cases/config_errors.json#parser-error-missing-trailer",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_cyclic_prev_xref_chain_terminates",
+]
 
 [[ability]]
 id = "xref.stream"
 upstream = "Cross-reference streams (/Type /XRef, /W, /Index, /Prev, entry types 0/1/2)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#xref-stream-plain-text",
+    "conformance/cases/document.json#document-trailer-xref-stream",
+]
 
 [[ability]]
 id = "xref.stream.png_predictor"
 upstream = "Cross-reference stream PNG predictors (/DecodeParms /Predictor 10-14, /Columns)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#xref-stream-png-up-text",
+    "conformance/cases/xref_objects.json#xref-stream-png-up-details",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::png_predictors_none_sub_up_average_paeth_rfc2083",
+]
 
 [[ability]]
 id = "xref.object_stream"
 upstream = "Compressed object streams (/Type /ObjStm, /N, /First)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#xref-stream-plain-details",
+    "conformance/cases/xref_objects.json#xref-stream-png-up-details",
+]
 
 [[ability]]
 id = "xref.line_endings"
 upstream = "Leading bytes before %PDF- and CRLF-to-LF xref offset fallback"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/xref_objects.json#xref-leading-junk-stripped",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::xref_crlf_to_lf_normalization_fallback",
+]
 
 [[ability]]
 id = "xref.encryption_detection"
 upstream = "Reject documents with trailer /Encrypt entry unless ignoreEncryption is set"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#xref-encrypted-rejected-default",
+    "conformance/cases/xref_objects.json#xref-encrypted-ignored-when-configured",
+]
 
 # --- Stream Filters (7) ---
 
 [[ability]]
 id = "filter.flate"
 upstream = "FilterHelper::decodeFilter('FlateDecode', $data, $limit)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/filters.json#filter-flate-valid",
+    "conformance/cases/filters.json#filter-flate-empty-error",
+    "conformance/cases/filters.json#filter-flate-invalid-error",
+    "conformance/cases/filters.json#filter-flate-pdf-stream",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::flate_raw_deflate_fallback_without_zlib_header",
+]
 
 [[ability]]
 id = "filter.lzw"
 upstream = "FilterHelper::decodeFilter('LZWDecode', $data, $limit)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/filters.json#filter-lzw-valid",
+    "conformance/cases/filters.json#filter-lzw-memory-limit-exceeded",
+    "conformance/cases/filters.json#filter-lzw-pdf-stream",
+]
 
 [[ability]]
 id = "filter.ascii_hex"
 upstream = "FilterHelper::decodeFilter('ASCIIHexDecode', $data)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Follows ISO 32000-1 §7.4.2 for odd-digit EOD padding (`414>` decodes to `0x41 0x40` rather than PHP's `0x41 0x04`); all other ASCIIHexDecode cases match PHP (ADR 0002)."
+tests = [
+    "conformance/cases/filters.json#filter-asciihex-valid",
+    "conformance/cases/filters.json#filter-asciihex-odd-without-eod-error",
+    "conformance/cases/filters.json#filter-asciihex-invalid-char-error",
+    "conformance/cases/filters.json#filter-asciihex-pdf-stream",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_filters_group",
+]
 
 [[ability]]
 id = "filter.ascii85"
 upstream = "FilterHelper::decodeFilter('ASCII85Decode', $data)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Follows ISO 32000-1 §7.4.3 by expanding standalone `z` at group position 0 to four zero bytes, which PHP v2.15.0 rejects; all other ASCII85Decode cases match PHP (ADR 0002)."
+tests = [
+    "conformance/cases/filters.json#filter-ascii85-basic",
+    "conformance/cases/filters.json#filter-ascii85-with-prefix",
+    "conformance/cases/filters.json#filter-ascii85-partial-2chars",
+    "conformance/cases/filters.json#filter-ascii85-partial-3chars",
+    "conformance/cases/filters.json#filter-ascii85-partial-4chars",
+    "conformance/cases/filters.json#filter-ascii85-single-char-error",
+    "conformance/cases/filters.json#filter-ascii85-z-mid-group-error",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_filters_group",
+]
 
 [[ability]]
 id = "filter.run_length"
 upstream = "FilterHelper::decodeFilter('RunLengthDecode', $data, $limit)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/filters.json#filter-rle-valid",
+    "conformance/cases/filters.json#filter-rle-memory-limit-exceeded",
+    "conformance/cases/filters.json#filter-rle-pdf-stream",
+]
 
 [[ability]]
 id = "filter.chain"
 upstream = "Chained /Filter arrays, indirect /Filter resolution, and /Length truncation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/filters.json#filter-chain-ascii85-flate-pdf",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_cyclic_indirect_length_and_filter_terminate",
+]
 
 [[ability]]
 id = "filter.unsupported"
 upstream = "FilterHelper::getAvailableFilters() and unimplemented/unknown filter handling"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/filters.json#filter-available-list",
+    "conformance/cases/filters.json#filter-unimplemented-dct",
+    "conformance/cases/filters.json#filter-unimplemented-jpx",
+    "conformance/cases/filters.json#filter-unimplemented-ccitt",
+    "conformance/cases/filters.json#filter-unimplemented-jbig2",
+    "conformance/cases/filters.json#filter-unimplemented-crypt",
+    "conformance/cases/filters.json#filter-unknown-passthrough",
+]
 
 # --- Document API & Metadata (11) ---
 
 [[ability]]
 id = "document.get_text"
 upstream = "Document::getText(?int $pageLimit = null): string"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-text-simple-hello",
+    "conformance/cases/document.json#document-text-multipage-all",
+    "conformance/cases/document.json#document-text-multipage-limit-1",
+    "conformance/cases/document.json#document-text-multipage-limit-2",
+    "conformance/cases/document.json#document-text-multipage-limit-0",
+]
 
 [[ability]]
 id = "document.get_pages"
 upstream = "Document::getPages() and Pages::getPages(bool $deep = false)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-pages-nested-tree",
+    "conformance/cases/document.json#document-pages-fallback-page-only",
+    "conformance/cases/document.json#document-pages-missing-catalog",
+    "conformance/cases/document.json#document-pages-cyclic-tree",
+]
 
 [[ability]]
 id = "document.get_details"
 upstream = "Document::getDetails(): array"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/metadata.json#metadata-simple-info",
+    "conformance/cases/metadata.json#metadata-info-pdfdoc-utf16-and-xmp",
+]
 
 [[ability]]
 id = "document.xmp_metadata"
 upstream = "Document::extractXMPMetadata(string $content): void"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/metadata.json#metadata-info-pdfdoc-utf16-and-xmp",
+    "conformance/cases/metadata.json#metadata-xmp-non-pdf-ignored",
+    "conformance/cases/metadata.json#metadata-xmp-direct-merge-and-empty",
+    "conformance/cases/metadata.json#metadata-xmp-malformed-xml-ignored",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_xmp_xxe_and_billion_laughs_rejected",
+]
 
 [[ability]]
 id = "document.get_objects"
 upstream = "Document::getObjects(): PDFObject[]"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-objects-summary",
+]
 
 [[ability]]
 id = "document.get_object_by_id"
 upstream = "Document::getObjectById(string $id)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-object-by-id-present",
+    "conformance/cases/document.json#document-object-by-id-missing",
+]
 
 [[ability]]
 id = "document.get_objects_by_type"
 upstream = "Document::getObjectsByType($type, $subtype) / hasObjectsByType($type, $subtype)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-objects-by-type-font",
+    "conformance/cases/document.json#document-objects-by-type-subtype",
+    "conformance/cases/document.json#document-objects-by-type-absent",
+]
 
 [[ability]]
 id = "document.get_dictionary"
 upstream = "Document::getDictionary(): array"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/document.json#document-dictionary-index",
+]
 
 [[ability]]
 id = "document.get_fonts"
 upstream = "Document::getFonts(): Font[] / Document::getFirstFont(): ?Font"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-fonts-and-first",
+    "conformance/cases/document.json#document-fonts-empty",
+]
 
 [[ability]]
 id = "document.get_trailer"
 upstream = "Document::getTrailer(): Header"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-trailer-classic",
+    "conformance/cases/document.json#document-trailer-xref-stream",
+]
 
 [[ability]]
 id = "document.set_objects_and_trailer"
 upstream = "Document::setObjects() / setTrailer() / init()"
-status = "planned"
+status = "covered"
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::document_programmatic_set_objects_and_trailer",
+]
 
 # --- Page & Content Stream Extraction (14) ---
 
 [[ability]]
 id = "page.get_text"
 upstream = "Page::getText(?Page $page = null): string"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-text-simple",
+    "conformance/cases/page_text.json#page-text-contents-array",
+    "conformance/cases/layout_tm.json#layout-text-positioning",
+]
 
 [[ability]]
 id = "page.get_text_array"
 upstream = "Page::getTextArray(?Page $page = null): array"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-text-array-simple",
+]
 
 [[ability]]
 id = "page.get_details"
 upstream = "Page::getDetails(bool $deep = true): array"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-details-simple",
+]
 
 [[ability]]
 id = "page.get_fonts"
 upstream = "Page::getFonts() / Page::getFont(string $id)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-pages-nested-tree",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_get_fonts_lookup_and_raw_commands_and_fpdf_detection",
+]
 
 [[ability]]
 id = "page.get_xobjects"
 upstream = "Page::getXObjects() / Page::getXObject(string $id)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-xobjects-list",
+]
 
 [[ability]]
 id = "page.xobject_form"
 upstream = "Form XObject (Do operator) text extraction with cycle/DAG guard and Image skip"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-xobject-form-text",
+    "conformance/cases/page_text.json#page-xobject-cycle-and-repeat",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_diamond_dag_form_xobjects_avoid_exponential_amplification",
+]
 
 [[ability]]
 id = "page.marked_content.actual_text"
 upstream = "Marked-content BDC /ActualText ... EMC replacement"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-marked-actual-text",
+]
 
 [[ability]]
 id = "page.marked_content.reversed_chars"
 upstream = "Marked-content BMC /ReversedChars ... EMC character reversal"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/page_text.json#page-marked-reversed-chars",
+]
 
 [[ability]]
 id = "page.inline_images"
 upstream = "Inline image block (BI ... ID ... EI) skipping without corrupting literal strings"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/page_text.json#page-inline-image-skipped",
+]
 
 [[ability]]
 id = "page.get_data_tm"
 upstream = "Page::getDataTm(?array $dataCommands = null): array"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/layout_tm.json#layout-data-tm-default",
+    "conformance/cases/layout_tm.json#layout-data-tm-with-font-info",
+]
 
 [[ability]]
 id = "page.get_text_xy"
 upstream = "Page::getTextXY(?float $x, ?float $y, float $xError = 0, float $yError = 0): array"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/layout_tm.json#layout-text-xy-by-y",
+    "conformance/cases/layout_tm.json#layout-text-xy-by-x",
+    "conformance/cases/layout_tm.json#layout-text-xy-exact-box",
+    "conformance/cases/layout_tm.json#layout-text-xy-both-null",
+]
 
 [[ability]]
 id = "page.get_page_number"
 upstream = "Page::getPageNumber(): int"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/document.json#document-pages-nested-tree",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_get_fonts_lookup_and_raw_commands_and_fpdf_detection",
+]
 
 [[ability]]
 id = "page.extract_raw_and_commands"
 upstream = "Page::extractRawData() / extractDecodedRawData() / getDataCommands()"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/page_text.json#page-data-commands-layout",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_get_fonts_lookup_and_raw_commands_and_fpdf_detection",
+]
 
 [[ability]]
 id = "page.fpdf_compat"
 upstream = "Page::isFpdf() / getPDFObjectForFpdf() / createPDFObjectForFpdf() / createPageForFpdf()"
-status = "planned"
+status = "diverged"
+reason = "Exposes immutable Document::is_fpdf() and Page::is_fpdf() detection; PHP's mutating class-cloning constructors are omitted in favour of immutable Document inspection (ADR 0003)."
+tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_get_fonts_lookup_and_raw_commands_and_fpdf_detection",
+]
 
 # --- Fonts, Encodings & Text Decoding (12) ---
 
 [[ability]]
 id = "font.metadata"
 upstream = "Font::getName() / getType() / getDetails()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-metadata-all-variants",
+]
 
 [[ability]]
 id = "font.tounicode_cmap"
 upstream = "Font::loadTranslateTable() (codespacerange, bfchar, bfrange)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-tounicode-2byte-bfchar-bfrange",
+    "conformance/cases/fonts_encodings.json#font-tounicode-1byte-with-missing",
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::security_cmap_huge_bfrange_span_rejected",
+]
 
 [[ability]]
 id = "font.encoding.standard_names"
 upstream = "Predefined /Encoding names (WinAnsiEncoding, MacRomanEncoding, StandardEncoding, ISOLatin1, ISOLatin9)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-encoding-winansi",
+    "conformance/cases/fonts_encodings.json#font-encoding-macroman",
+    "conformance/cases/fonts_encodings.json#font-encoding-standard",
+]
 
 [[ability]]
 id = "font.encoding.differences"
 upstream = "Encoding dictionaries with /BaseEncoding and /Differences glyph-name overrides"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-encoding-differences-text",
+]
 
 [[ability]]
 id = "font.decode_text"
 upstream = "Font::decodeText(array $commands, float $fontFactor = 4): string"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/layout_tm.json#layout-tj-spacing-default",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::font_decode_text_and_decode_content_and_set_table",
+]
 
 [[ability]]
 id = "font.decode_content"
 upstream = "Font::decodeContent(string $text): string"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-encoding-winansi",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::font_decode_text_and_decode_content_and_set_table",
+]
 
 [[ability]]
 id = "font.translate_char"
 upstream = "Font::translateChar(string $char, bool $useDefault = true) / setTable(array $table)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-translate-char-mapped",
+    "conformance/cases/fonts_encodings.json#font-translate-char-missing-default",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::font_decode_text_and_decode_content_and_set_table",
+]
 
 [[ability]]
 id = "font.string_helpers"
 upstream = "Font::decodeHexadecimal() / decodeOctal() / decodeEntities() / decodeUnicode() / uchr()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-helper-decode-octal",
+    "conformance/cases/fonts_encodings.json#font-helper-decode-hex",
+    "conformance/cases/fonts_encodings.json#font-helper-decode-hex-xml-shortcut",
+    "conformance/cases/fonts_encodings.json#font-helper-decode-entities",
+    "conformance/cases/fonts_encodings.json#font-helper-decode-unicode-bom",
+    "conformance/cases/fonts_encodings.json#font-helper-decode-unicode-plain",
+    "conformance/cases/fonts_encodings.json#font-helper-uchr-bmp",
+    "conformance/cases/fonts_encodings.json#font-helper-uchr-inf",
+]
 
 [[ability]]
 id = "font.fallback_on_control_chars"
 upstream = "Alternate-font retry when TJ/Tj output contains NUL or ASCII control bytes"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/fonts_encodings.json#font-fallback-control-chars",
+]
 
 [[ability]]
 id = "font.calculate_text_width"
 upstream = "Font::calculateTextWidth(string $text, ?array &$missing = null): ?float"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/fonts_encodings.json#font-calculate-text-width-partial",
+    "conformance/cases/fonts_encodings.json#font-calculate-text-width-none",
+]
 
 [[ability]]
 id = "font.encoding.object"
 upstream = "Encoding::translateChar() / getDetails() / __toString()"
-status = "planned"
+status = "covered"
+tests = [
+    "conformance/cases/fonts_encodings.json#font-encoding-object-differences",
+    "conformance/cases/fonts_encodings.json#font-encoding-object-unknown-base",
+]
 
 [[ability]]
 id = "font.pdf_doc_encoding"
 upstream = "PDFDocEncoding::convertPDFDoc2UTF8(string $content): string"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/fonts_encodings.json#font-pdfdoc-encoding",
+]
 
 # --- PDF Objects, Headers & Elements (7) ---
 
 [[ability]]
 id = "object.header"
 upstream = "Header::has() / get() / getElements() / getDetails() / parse()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#element-header-dict",
+]
 
 [[ability]]
 id = "object.pdf_object"
 upstream = "PDFObject accessors and PDFObject::factory() subtype dispatch"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/document.json#document-object-by-id-present",
+    "conformance/cases/page_text.json#page-xobjects-list",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::document_programmatic_set_objects_and_trailer",
+]
 
 [[ability]]
 id = "object.element.primitives"
 upstream = "ElementName, ElementNumeric, ElementBoolean, ElementNull, ElementMissing"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#element-name-escaped",
+    "conformance/cases/xref_objects.json#element-numeric-negative-real",
+    "conformance/cases/xref_objects.json#element-boolean-true",
+    "conformance/cases/xref_objects.json#element-boolean-false",
+    "conformance/cases/xref_objects.json#element-null",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::element_missing_and_struct_and_indirect_filter_chain",
+]
 
 [[ability]]
 id = "object.element.strings"
 upstream = "ElementString and ElementHexa"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Follows ISO 32000-1 §7.3.4.2 Table 3 by decoding escaped `\\\\` in literal strings to a single backslash `\\` (PHP v2.15.0 drops `\\\\` in ElementString and content literal strings); all other literal and hex string rules match PHP."
+tests = [
+    "conformance/cases/xref_objects.json#element-hexa-ascii",
+    "conformance/cases/xref_objects.json#element-hexa-utf16be-bom",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_xref_objects_group",
+    "crates/laravel-rust-pdf-parser-core/tests/conformance.rs::conformance_page_text_group",
+]
 
 [[ability]]
 id = "object.element.date"
 upstream = "ElementDate (ISO 32000-1 D: dates and alternate formats)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#element-date-full-tz",
+    "conformance/cases/xref_objects.json#element-date-utc-z",
+    "conformance/cases/xref_objects.json#element-date-utc-default",
+    "conformance/cases/xref_objects.json#element-date-alternate-mdy",
+    "conformance/cases/xref_objects.json#element-date-invalid",
+]
 
 [[ability]]
 id = "object.element.containers"
 upstream = "ElementArray and ElementStruct"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#element-array-nested",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::element_missing_and_struct_and_indirect_filter_chain",
+]
 
 [[ability]]
 id = "object.element.xref"
 upstream = "ElementXRef (N G R indirect references)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/xref_objects.json#element-xref",
+]

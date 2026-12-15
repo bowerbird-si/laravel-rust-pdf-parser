@@ -1,0 +1,53 @@
+tagline = "PDF parsing, text extraction, font decoding and metadata reading for Laravel for Rust"
+lead = "Independent MIT-licensed Rust implementation of the behaviour of smalot/pdfparser, with a framework-free core crate, bounded stream decoders, ToUnicode CMap support, XMP metadata extraction, and a Laravel for Rust service provider."
+install = 'laravel-rust-pdf-parser = { git = "https://github.com/bowerbird-si/laravel-rust-pdf-parser" }'
+
+[[feature]]
+title = "Plain text and layout extraction"
+text = "Extracts per-document and per-page text, raw fragment arrays, and positioned 6-element transformation matrices with bounding-box queries."
+
+[[feature]]
+title = "Classic and PDF 1.5 cross-references"
+text = "Parses classic xref tables, incremental /Prev chains, cross-reference streams with PNG predictors, and compressed /ObjStm object streams."
+
+[[feature]]
+title = "Five bounded stream filters"
+text = "Decodes FlateDecode, LZWDecode, ASCIIHexDecode, ASCII85Decode, and RunLengthDecode in memory with incremental per-stream and per-document caps."
+
+[[feature]]
+title = "Fonts, encodings and ToUnicode CMaps"
+text = "Supports WinAnsi, MacRoman, Standard, ISOLatin1/9, PDFDocEncoding, /Differences arrays, and multi-byte ToUnicode bfchar/bfrange CMaps."
+
+[[feature]]
+title = "Info dictionary and XMP metadata"
+text = "Reads ISO 32000-1 dates, PDFDocEncoding and UTF-16BE Info fields, and safe DTD-free XMP RDF/XML packets."
+
+[[feature]]
+title = "Laravel for Rust service provider"
+text = "Provides PdfParserServiceProvider and PdfParserConfig for container binding, or use laravel-rust-pdf-parser-core directly with no framework dependency."
+
+[[example]]
+title = "Extract text and metadata"
+text = "Parse a PDF without retaining embedded image bytes and read plain text alongside Info and XMP details."
+lang = "rust"
+code = """
+use laravel_rust_pdf_parser::{Config, MetadataValue, Parser};
+
+let parser = Parser::with_config(Config::new().with_retain_image_content(false));
+let doc = parser.parse_file("report.pdf")?;
+let text = doc.get_text(None)?;
+let title = doc.get_details().get("Title").and_then(MetadataValue::as_str);
+"""
+
+[[example]]
+title = "Query text by page coordinates"
+text = "Filter positioned text fragments on a horizontal band with font metadata enabled."
+lang = "rust"
+code = """
+use laravel_rust_pdf_parser::{Config, Parser};
+
+let parser = Parser::with_config(Config::new().with_data_tm_font_info(true));
+let doc = parser.parse_content(pdf_bytes)?;
+let page = &doc.get_pages()?[0];
+let row = page.get_text_xy(None, Some(720.0), 0.0, 2.0);
+"""

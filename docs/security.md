@@ -1,0 +1,26 @@
+# Security
+
+Trust boundaries, default resource limits enforced by the parser, and application responsibilities when processing untrusted PDF files.
+
+## Trust boundaries
+
+- **Untrusted input:** Raw PDF bytes passed to `Parser::parse_content` or read from disk by `Parser::parse_file`, including cross-reference tables, cross-reference streams, compressed object streams (`/ObjStm`), stream filters, `ToUnicode` CMaps, and embedded XMP XML packets.
+- **Trusted boundary:** Configuration limits provided by the calling application via `Config` or `PdfParserConfig`.
+
+## What the package enforces
+
+- **Incremental decompression caps:** `FlateDecode`, `LZWDecode`, `RunLengthDecode`, `ASCIIHexDecode`, and `ASCII85Decode` count decoded bytes incrementally and abort before exceeding `decode_memory_limit` (default 64 MiB) or `max_total_decoded_bytes` (default 256 MiB). Raw DEFLATE fallback runs strictly in memory with no temporary files.
+- **Iterative parsing and drop:** Nested PDF arrays `[...]` and dictionaries `<< ... >>` use heap-backed iterative parsing, iterative `Drop`, and iterative `Clone`, with comment scanning in a flat loop, so deep nesting up to `max_nesting_depth` (5000) does not overflow the thread stack.
+- **Cycle and DAG guards:** Visited sets stop cyclic `/Prev` xref chains (capped by `max_xref_sections`), cyclic indirect object references (`max_indirection_depth`), cyclic `/Pages` trees (`max_page_tree_depth`), and cyclic or diamond-DAG Form XObject `Do` chains (each Form XObject contributes text at most once per page).
+- **Bounded CMap and XMP parsing:** `ToUnicode` CMap `beginbfrange` spans are capped at `max_bfrange_span` (65,536) and total entries at `max_cmap_entries` (131,072). XMP XML parsing rejects `<!DOCTYPE` / `<!ENTITY` declarations (blocking XXE and billion-laughs expansion) and caps bytes (`max_xmp_bytes`), depth (`max_xmp_depth`), and nodes (`max_xmp_nodes`).
+- **Memory safety:** Both library crates set `#![forbid(unsafe_code)]` and deny `clippy::unwrap_used` and `clippy::expect_used`. All traversal state is local to each call with zero global mutable state.
+
+## What your application must still do
+
+- **Validate file paths before `parse_file`:** Do not pass unsanitized user-controlled paths to `Parser::parse_file`. Load uploaded bytes through your storage layer and pass them to `Parser::parse_content`.
+- **Tighten limits for multi-tenant uploads:** Lower `max_input_bytes`, `decode_memory_limit`, and `max_total_decoded_bytes` to match your worker memory budget, and set `retain_image_content = false` when only text or metadata is needed.
+- **Enforce request timeouts and concurrency caps:** Apply standard web-worker request timeouts and upload size limits at the HTTP layer.
+
+## Fuzzing and vulnerability reporting
+
+Committed `cargo-fuzz` targets (`fuzz_parse_content`, `fuzz_filters`, `fuzz_cmap_and_xmp`) and synthetic seed corpora live under `fuzz/`. See the [threat model](../design/threat-model.md) for the full threat matrix and [SECURITY.md](../SECURITY.md) for private vulnerability reporting.

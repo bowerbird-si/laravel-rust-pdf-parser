@@ -1,0 +1,651 @@
+//! Parsed PDF document container, type/subtype index, font initialization, page tree traversal,
+//! and metadata aggregation.
+//!
+//! PHP equivalent: `Smalot\PdfParser\Document` and `Smalot\PdfParser\Pages`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::cmap::ToUnicodeCMap;
+use crate::config::Config;
+use crate::element::{Element, Header, MetadataValue, ObjectId};
+use crate::encoding::Encoding;
+use crate::error::PdfError;
+use crate::font::Font;
+use crate::object::{ObjectKind, PdfObject};
+use crate::page::Page;
+use crate::xmp;
+
+/// Two-level object index for a single PDF `/Type` entry in [`Document::get_dictionary`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeIndex {
+    /// All indirect object IDs with this `/Type`, in insertion order.
+    pub all: Vec<ObjectId>,
+    /// Indirect object IDs grouped by `/Subtype`.
+    pub subtypes: BTreeMap<String, Vec<ObjectId>>,
+}
+
+/// A parsed PDF document owning all indirect objects, resolved fonts, trailer metadata, and XMP
+/// properties.
+///
+/// `Document` is `Send + Sync` and holds no global mutable state.
+///
+/// PHP equivalent: `Smalot\PdfParser\Document`.
+#[derive(Clone, Debug)]
+pub struct Document {
+    config: Config,
+    trailer: Header,
+    objects: Vec<PdfObject>,
+    object_index: HashMap<ObjectId, usize>,
+    dictionary: BTreeMap<String, TypeIndex>,
+    fonts: HashMap<ObjectId, Font>,
+    font_order: Vec<ObjectId>,
+    encodings: HashMap<ObjectId, Encoding>,
+    xmp_metadata: BTreeMap<String, MetadataValue>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    /// Creates an empty document with default [`Config`].
+    ///
+    /// PHP equivalent: `new Document()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_config(Config::default())
+    }
+
+    /// Creates an empty document with the supplied [`Config`].
+    #[must_use]
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            config,
+            trailer: Header::new(),
+            objects: Vec::new(),
+            object_index: HashMap::new(),
+            dictionary: BTreeMap::new(),
+            fonts: HashMap::new(),
+            font_order: Vec::new(),
+            encodings: HashMap::new(),
+            xmp_metadata: BTreeMap::new(),
+        }
+    }
+
+    /// Returns this document's configuration.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Sets the document's trailer dictionary header.
+    ///
+    /// PHP equivalent: `Document::setTrailer(Header $trailer)`.
+    pub fn set_trailer(&mut self, trailer: Header) {
+        self.trailer = trailer;
+    }
+
+    /// Replaces the document's indirect objects. Call [`Self::init`] afterwards to rebuild the
+    /// type/subtype index, fonts, encodings, and XMP metadata.
+    ///
+    /// PHP equivalent: `Document::setObjects(array $objects)`.
+    pub fn set_objects(&mut self, objects: Vec<PdfObject>) {
+        self.object_index.clear();
+        self.objects = objects;
+        for (idx, obj) in self.objects.iter().enumerate() {
+            self.object_index.insert(obj.id(), idx);
+        }
+    }
+
+    /// Parses an XMP XML packet and merges its properties into the document's XMP metadata map
+    /// (if `dc:format` is absent or `"application/pdf"`).
+    ///
+    /// PHP equivalent: `Document::extractXMPMetadata(string $content)`.
+    pub fn extract_xmp_metadata(&mut self, xml: &[u8]) -> Result<(), PdfError> {
+        let extracted = xmp::extract_xmp_metadata(xml, &self.config)?;
+        for (k, v) in extracted {
+            self.xmp_metadata.insert(k, v);
+        }
+        Ok(())
+    }
+
+    /// Builds the type/subtype dictionary index, initializes encoding objects, resolves fonts and
+    /// `ToUnicode` CMaps, and extracts XMP metadata streams.
+    ///
+    /// PHP equivalent: `Document::init()`.
+    pub fn init(&mut self) -> Result<(), PdfError> {
+        self.dictionary.clear();
+        self.encodings.clear();
+        self.fonts.clear();
+        self.font_order.clear();
+
+        // 1. Build type/subtype index and collect Metadata/Encoding/Font object IDs.
+        let mut encoding_ids = Vec::new();
+        let mut font_ids = Vec::new();
+        let mut metadata_streams: Vec<Vec<u8>> = Vec::new();
+
+        for obj in &self.objects {
+            let obj_type = obj.header().get("Type").as_name().unwrap_or("");
+            let subtype = obj.header().get("Subtype").as_name().unwrap_or("");
+
+            if !obj_type.is_empty() {
+                let entry = self.dictionary.entry(obj_type.to_owned()).or_default();
+                entry.all.push(obj.id());
+                if !subtype.is_empty() {
+                    entry
+                        .subtypes
+                        .entry(subtype.to_owned())
+                        .or_default()
+                        .push(obj.id());
+                }
+            }
+
+            if obj_type == "Encoding" {
+                encoding_ids.push(obj.id());
+            } else if obj_type == "Font" {
+                font_ids.push(obj.id());
+            } else if obj_type == "Metadata"
+                && let Some(bytes) = obj.content()
+                && !bytes.is_empty()
+            {
+                metadata_streams.push(bytes.to_vec());
+            }
+        }
+
+        // 2. Initialize standalone Encoding objects (ignore errors on malformed unrelated objects).
+        for id in encoding_ids {
+            if let Some(obj) = self.get_object_by_id(id)
+                && let Ok(enc) = Encoding::from_header(obj.header())
+            {
+                self.encodings.insert(id, enc);
+            }
+        }
+
+        // 3. Extract XMP metadata packets in encounter order.
+        for stream in metadata_streams {
+            self.extract_xmp_metadata(&stream)?;
+        }
+
+        // 4. Initialize Font objects (ToUnicode CMap, Encoding, Widths, DescendantFonts).
+        for id in font_ids {
+            let font = self.build_font(id)?;
+            self.font_order.push(id);
+            self.fonts.insert(id, font);
+        }
+
+        Ok(())
+    }
+
+    fn build_font(&self, id: ObjectId) -> Result<Font, PdfError> {
+        let Some(obj) = self.get_object_by_id(id) else {
+            return Ok(Font::empty());
+        };
+        let header = obj.header();
+
+        // Resolve /Encoding (direct Name, direct Dict, or indirect Encoding/Dict object).
+        let (encoding_name, encoding_obj) = self.resolve_font_encoding(header.get("Encoding"));
+
+        // Resolve /ToUnicode stream.
+        let cmap = if let Some(to_unicode_obj) = self.resolve_object(header.get("ToUnicode"))
+            && let Some(bytes) = to_unicode_obj.content()
+            && !bytes.is_empty()
+        {
+            Some(ToUnicodeCMap::parse(bytes, &self.config)?)
+        } else {
+            None
+        };
+
+        // Resolve /Widths (direct array or indirect object wrapping an array).
+        let widths = self.resolve_font_widths(header.get("Widths"));
+
+        // Detect /DescendantFonts presence (with cycle guard).
+        let has_descendant_fonts = self.has_descendant_fonts(header.get("DescendantFonts"));
+
+        Ok(Font::from_parts(
+            header.clone(),
+            encoding_name,
+            encoding_obj,
+            cmap,
+            has_descendant_fonts,
+            widths,
+        ))
+    }
+
+    fn resolve_font_encoding(&self, el: &Element) -> (Option<String>, Option<Encoding>) {
+        match el {
+            Element::Name(name) => (Some(name.clone()), None),
+            Element::Dict(dict) => match Encoding::from_header(dict) {
+                Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(enc)),
+                Err(_) => (dict.get("BaseEncoding").as_name().map(str::to_owned), None),
+            },
+            Element::XRef(ref_id) => {
+                if let Some(enc) = self.encodings.get(ref_id) {
+                    return (Some(enc.base_encoding().to_owned()), Some(enc.clone()));
+                }
+                if let Some(target) = self.resolve_object(el) {
+                    // Indirect dictionary without `/Type /Encoding` (supported per SPEC §3.7).
+                    match Encoding::from_header(target.header()) {
+                        Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(enc)),
+                        Err(_) => (
+                            target.header().get("BaseEncoding").as_name().map(str::to_owned),
+                            None,
+                        ),
+                    }
+                } else {
+                    (None, None)
+                }
+            }
+            _ => (None, None),
+        }
+    }
+
+    fn resolve_font_widths(&self, el: &Element) -> Vec<f64> {
+        let mut out = Vec::new();
+        match el {
+            Element::Array(items) => {
+                for item in items {
+                    if let Some(n) = item.as_f64() {
+                        out.push(n);
+                    }
+                }
+            }
+            Element::XRef(_) => {
+                if let Some(target) = self.resolve_object(el) {
+                    for (_, item) in target.header().elements() {
+                        if let Some(n) = item.as_f64() {
+                            out.push(n);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn has_descendant_fonts(&self, el: &Element) -> bool {
+        match el {
+            Element::Array(items) => !items.is_empty(),
+            Element::XRef(id) => {
+                let mut visited = HashSet::new();
+                visited.insert(*id);
+                self.get_object_by_id(*id).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Resolves an indirect [`Element::XRef`] to a [`PdfObject`], guarding against cycles and
+    /// excessive indirection depth.
+    #[must_use]
+    pub fn resolve_object(&self, el: &Element) -> Option<&PdfObject> {
+        let Element::XRef(current_id) = *el else {
+            return None;
+        };
+        let mut visited = HashSet::new();
+        if self.config.max_indirection_depth() == 0 || !visited.insert(current_id) {
+            return None;
+        }
+        self.get_object_by_id(current_id)
+    }
+
+    /// Returns all parsed indirect objects in insertion order.
+    ///
+    /// PHP equivalent: `Document::getObjects()`.
+    #[must_use]
+    pub fn get_objects(&self) -> &[PdfObject] {
+        &self.objects
+    }
+
+    /// Looks up an indirect object by [`ObjectId`].
+    ///
+    /// PHP equivalent: `Document::getObjectById(string $id)`.
+    #[must_use]
+    pub fn get_object_by_id(&self, id: ObjectId) -> Option<&PdfObject> {
+        self.object_index.get(&id).and_then(|&idx| self.objects.get(idx))
+    }
+
+    /// Looks up an indirect object by `"<obj>_<gen>"` string ID.
+    ///
+    /// PHP equivalent: `Document::getObjectById(string $id)`.
+    #[must_use]
+    pub fn get_object_by_id_str(&self, id: &str) -> Option<&PdfObject> {
+        let parsed = id.parse::<ObjectId>().ok()?;
+        self.get_object_by_id(parsed)
+    }
+
+    /// Returns all objects matching `/Type` and optional `/Subtype`, preserving insertion order.
+    ///
+    /// PHP equivalent: `Document::getObjectsByType(string $type, ?string $subtype = null)`.
+    #[must_use]
+    pub fn get_objects_by_type(&self, obj_type: &str, subtype: Option<&str>) -> Vec<&PdfObject> {
+        let Some(entry) = self.dictionary.get(obj_type) else {
+            return Vec::new();
+        };
+        let ids: &[ObjectId] = match subtype {
+            Some(st) if !st.is_empty() => entry.subtypes.get(st).map_or(&[], Vec::as_slice),
+            _ => &entry.all,
+        };
+        ids.iter().filter_map(|&id| self.get_object_by_id(id)).collect()
+    }
+
+    /// Returns `true` if any object matches `/Type` and optional `/Subtype`.
+    ///
+    /// PHP equivalent: `Document::hasObjectsByType(string $type, ?string $subtype = null)`.
+    #[must_use]
+    pub fn has_objects_by_type(&self, obj_type: &str, subtype: Option<&str>) -> bool {
+        !self.get_objects_by_type(obj_type, subtype).is_empty()
+    }
+
+    /// Returns the two-level `/Type` -> `/Subtype` index.
+    ///
+    /// PHP equivalent: `Document::getDictionary()`.
+    #[must_use]
+    pub fn get_dictionary(&self) -> &BTreeMap<String, TypeIndex> {
+        &self.dictionary
+    }
+
+    /// Returns all parsed fonts keyed by object ID in insertion order.
+    ///
+    /// PHP equivalent: `Document::getFonts()`.
+    #[must_use]
+    pub fn get_fonts(&self) -> Vec<(ObjectId, &Font)> {
+        self.font_order
+            .iter()
+            .filter_map(|&id| self.fonts.get(&id).map(|f| (id, f)))
+            .collect()
+    }
+
+    /// Returns the first font in the document, or `None` if the document has no fonts.
+    ///
+    /// PHP equivalent: `Document::getFirstFont()`.
+    #[must_use]
+    pub fn get_first_font(&self) -> Option<&Font> {
+        self.font_order.first().and_then(|id| self.fonts.get(id))
+    }
+
+    /// Looks up a parsed font by its indirect object ID.
+    #[must_use]
+    pub fn get_font_by_id(&self, id: ObjectId) -> Option<&Font> {
+        self.fonts.get(&id)
+    }
+
+    /// Looks up a parsed encoding object by its indirect object ID.
+    #[must_use]
+    pub fn get_encoding_by_id(&self, id: ObjectId) -> Option<&Encoding> {
+        self.encodings.get(&id)
+    }
+
+    /// Returns the parsed trailer dictionary header.
+    ///
+    /// PHP equivalent: `Document::getTrailer()`.
+    #[must_use]
+    pub fn get_trailer(&self) -> &Header {
+        &self.trailer
+    }
+
+    /// Returns the details map for an indirect object, using specialized `Font`/`Encoding` details
+    /// where applicable and resolving indirect references with `deep = false` to prevent cycles.
+    ///
+    /// PHP equivalent: `PDFObject::getDetails(bool $deep = true)`.
+    #[must_use]
+    pub fn object_details(&self, id: ObjectId, deep: bool) -> Option<BTreeMap<String, MetadataValue>> {
+        let obj = self.get_object_by_id(id)?;
+        match obj.kind() {
+            ObjectKind::Font(_) => self.fonts.get(&id).map(|f| f.details(deep)),
+            ObjectKind::Encoding => self.encodings.get(&id).map(Encoding::details),
+            _ => Some(
+                obj.header()
+                    .details_with_resolver(&|ref_id| self.object_details(ref_id, false), deep),
+            ),
+        }
+    }
+
+    /// Returns ordered [`Page`] handles for this document following PHP's four-step resolution
+    /// priority (Catalog -> `/Pages` -> `/Page` -> [`PdfError::MissingCatalog`]) with cycle
+    /// protection and `/Resources /Font` inheritance.
+    ///
+    /// PHP equivalent: `Document::getPages()`.
+    pub fn get_pages(&self) -> Result<Vec<Page<'_>>, PdfError> {
+        let mut collected: Vec<(ObjectId, Vec<(String, ObjectId)>)> = Vec::new();
+        let mut ancestors = HashSet::new();
+
+        // Priority 1: first `/Type /Catalog` -> `/Pages` deep traversal.
+        if let Some(catalog) = self.get_objects_by_type("Catalog", None).first() {
+            if let Some(pages_id) = catalog.header().get("Pages").as_xref() {
+                self.collect_pages_recursive(pages_id, &[], true, 0, &mut ancestors, &mut collected);
+            }
+            if !collected.is_empty() {
+                return Ok(self.wrap_pages(collected));
+            }
+        }
+
+        // Priority 2: all `/Type /Pages` objects.
+        let pages_objs = self.get_objects_by_type("Pages", None);
+        if !pages_objs.is_empty() {
+            for p_obj in pages_objs {
+                self.collect_pages_recursive(p_obj.id(), &[], true, 0, &mut ancestors, &mut collected);
+            }
+            return Ok(self.wrap_pages(collected));
+        }
+
+        // Priority 3: all `/Type /Page` objects in object-map order.
+        let page_objs = self.get_objects_by_type("Page", None);
+        if !page_objs.is_empty() {
+            for p_obj in page_objs {
+                collected.push((p_obj.id(), Vec::new()));
+            }
+            return Ok(self.wrap_pages(collected));
+        }
+
+        // Priority 4: missing catalog error.
+        Err(PdfError::MissingCatalog)
+    }
+
+    /// Returns the immediate child page IDs of a `/Type /Pages` node (`deep = false`) or all
+    /// descendant pages (`deep = true`).
+    ///
+    /// PHP equivalent: `Pages::getPages(bool $deep = false)`.
+    #[must_use]
+    pub fn get_pages_from_node(&self, pages_id: ObjectId, deep: bool) -> Vec<Page<'_>> {
+        let mut collected = Vec::new();
+        let mut ancestors = HashSet::new();
+        self.collect_pages_recursive(pages_id, &[], deep, 0, &mut ancestors, &mut collected);
+        self.wrap_pages(collected)
+    }
+
+    fn collect_pages_recursive(
+        &self,
+        node_id: ObjectId,
+        inherited_fonts: &[(String, ObjectId)],
+        deep: bool,
+        depth: usize,
+        ancestors: &mut HashSet<ObjectId>,
+        out: &mut Vec<(ObjectId, Vec<(String, ObjectId)>)>,
+    ) {
+        if depth > self.config.max_page_tree_depth() || out.len() >= self.config.max_objects() {
+            return;
+        }
+        if !ancestors.insert(node_id) {
+            return;
+        }
+
+        if let Some(obj) = self.get_object_by_id(node_id) {
+            let obj_type = obj.header().get("Type").as_name().unwrap_or("");
+            if obj_type == "Page" {
+                out.push((node_id, inherited_fonts.to_vec()));
+            } else {
+                // Collect fonts on this `/Pages` node to inherit onto descendants.
+                let node_fonts = self.extract_resource_fonts(obj.header());
+                let effective_fonts: Vec<(String, ObjectId)> = if node_fonts.is_empty() {
+                    inherited_fonts.to_vec()
+                } else {
+                    node_fonts
+                };
+
+                let kids = self.resolve_kids_array(obj.header().get("Kids"));
+                for kid_id in kids {
+                    if let Some(kid_obj) = self.get_object_by_id(kid_id) {
+                        let kid_type = kid_obj.header().get("Type").as_name().unwrap_or("");
+                        if kid_type == "Page" {
+                            out.push((kid_id, effective_fonts.clone()));
+                        } else if deep {
+                            self.collect_pages_recursive(
+                                kid_id,
+                                &effective_fonts,
+                                true,
+                                depth + 1,
+                                ancestors,
+                                out,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        ancestors.remove(&node_id);
+    }
+
+    fn resolve_kids_array(&self, el: &Element) -> Vec<ObjectId> {
+        let mut out = Vec::new();
+        match el {
+            Element::Array(items) => {
+                for item in items {
+                    if let Some(id) = item.as_xref() {
+                        out.push(id);
+                    }
+                }
+            }
+            Element::XRef(_) => {
+                if let Some(obj) = self.resolve_object(el) {
+                    for (_, item) in obj.header().elements() {
+                        if let Some(id) = item.as_xref() {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pub(crate) fn extract_resource_fonts(&self, header: &Header) -> Vec<(String, ObjectId)> {
+        self.extract_resource_subdict(header, "Font")
+    }
+
+    pub(crate) fn extract_resource_xobjects(&self, header: &Header) -> Vec<(String, ObjectId)> {
+        self.extract_resource_subdict(header, "XObject")
+    }
+
+    fn extract_resource_subdict(&self, header: &Header, subkey: &str) -> Vec<(String, ObjectId)> {
+        let resources_header: Option<&Header> = match header.get("Resources") {
+            Element::Dict(d) => Some(d),
+            el @ Element::XRef(_) => self.resolve_object(el).map(PdfObject::header),
+            _ => None,
+        };
+        let Some(res) = resources_header else {
+            return Vec::new();
+        };
+
+        let sub_header: Option<&Header> = match res.get(subkey) {
+            Element::Dict(d) => Some(d),
+            el @ Element::XRef(_) => self.resolve_object(el).map(PdfObject::header),
+            _ => None,
+        };
+        let Some(sub) = sub_header else {
+            return Vec::new();
+        };
+
+        let mut out = Vec::new();
+        for (name, val) in sub.elements() {
+            if let Some(id) = val.as_xref() {
+                out.push((name.clone(), id));
+            }
+        }
+        out
+    }
+
+    fn wrap_pages(&self, items: Vec<(ObjectId, Vec<(String, ObjectId)>)>) -> Vec<Page<'_>> {
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (id, inherited_fonts))| Page::new(self, id, idx, inherited_fonts))
+            .collect()
+    }
+
+    /// Extracts plain text across pages, skipping empty pages and joining non-empty trimmed pages
+    /// with `"\n\n"`.
+    ///
+    /// If `page_limit` is `Some(n)` with `n > 0`, only the first `n` pages are processed; `None`
+    /// or `Some(0)` processes all pages.
+    ///
+    /// PHP equivalent: `Document::getText(?int $pageLimit = null)`.
+    pub fn get_text(&self, page_limit: Option<usize>) -> Result<String, PdfError> {
+        let pages = self.get_pages()?;
+        let take_count = match page_limit {
+            Some(n) if n > 0 => n.min(pages.len()),
+            _ => pages.len(),
+        };
+
+        let mut texts = Vec::with_capacity(take_count);
+        for page in pages.into_iter().take(take_count) {
+            let raw = page.get_text();
+            let trimmed = trim_php_ascii_ws(&raw);
+            if !trimmed.is_empty() {
+                texts.push(trimmed.to_owned());
+            }
+        }
+
+        Ok(texts.join("\n\n"))
+    }
+
+    /// Returns document metadata combining the trailer's `/Info` dictionary, the `Pages` count,
+    /// and any extracted XMP metadata packets.
+    ///
+    /// PHP equivalent: `Document::getDetails()`.
+    #[must_use]
+    pub fn get_details(&self) -> BTreeMap<String, MetadataValue> {
+        let mut details = BTreeMap::new();
+
+        if let Some(info_obj) = self.resolve_object(self.trailer.get("Info")) {
+            let info_details = info_obj
+                .header()
+                .details_with_resolver(&|ref_id| self.object_details(ref_id, false), true);
+            for (k, v) in info_details {
+                details.insert(k, v);
+            }
+        }
+
+        let page_count = self
+            .get_pages()
+            .map(|p| i64::try_from(p.len()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        details.insert("Pages".to_owned(), MetadataValue::Integer(page_count));
+
+        for (k, v) in &self.xmp_metadata {
+            details.insert(k.clone(), v.clone());
+        }
+
+        details
+    }
+
+    /// Returns `true` if the document's `Producer` metadata starts with `"FPDF"`.
+    ///
+    /// PHP equivalent: `Page::isFpdf()`.
+    #[must_use]
+    pub fn is_fpdf(&self) -> bool {
+        self.get_details()
+            .get("Producer")
+            .and_then(MetadataValue::as_str)
+            .is_some_and(|p| p.starts_with("FPDF"))
+    }
+}
+
+/// Trims the exact ASCII whitespace set used by PHP's `trim()` (`" \t\n\r\0\x0B"`).
+fn trim_php_ascii_ws(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B'])
+}

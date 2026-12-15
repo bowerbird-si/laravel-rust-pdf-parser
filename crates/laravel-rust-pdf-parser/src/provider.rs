@@ -1,0 +1,146 @@
+//! Laravel for Rust service provider and configuration section for PDF parsing.
+
+use laravel::config::{Config as LaravelConfig, Env};
+use laravel::container::{Container, Registrar};
+use laravel::foundation::ServiceProvider;
+use laravel_rust_pdf_parser_core::{
+    Config, DEFAULT_DECODE_MEMORY_LIMIT, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_NESTING_DEPTH,
+    DEFAULT_MAX_TOTAL_DECODED_BYTES, Parser,
+};
+
+/// Laravel configuration section for the PDF parser (`pdf_parser.*`).
+///
+/// Populated from `PDF_PARSER_*` environment variables by [`PdfParserServiceProvider`] and
+/// overridable via `config.section_mut::<PdfParserConfig>()` in application bootstrap.
+///
+/// PHP equivalent: `Smalot\PdfParser\Config` and `Parser::__construct($cfg, $config)`.
+///
+/// ```
+/// use laravel_rust_pdf_parser::PdfParserConfig;
+///
+/// let cfg = PdfParserConfig::default();
+/// assert_eq!(cfg.font_space_limit, -50);
+/// assert!(cfg.retain_image_content);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfParserConfig {
+    /// Threshold in thousandths of a text-space unit for inserting spaces in `TJ` arrays (`-50`).
+    pub font_space_limit: i32,
+    /// Horizontal offset separator string (`" "`).
+    pub horizontal_offset: String,
+    /// Whether `/Type /XObject /Subtype /Image` stream bytes are retained (`true`).
+    pub retain_image_content: bool,
+    /// Per-stream decoded memory cap in bytes (default 64 MiB; `0` disables the cap).
+    pub decode_memory_limit: usize,
+    /// Per-document cumulative decoded memory cap in bytes (default 256 MiB; `0` disables).
+    pub max_total_decoded_bytes: usize,
+    /// Maximum raw PDF input size in bytes (default 256 MiB; `0` disables).
+    pub max_input_bytes: usize,
+    /// Maximum nested array/dictionary depth (`5000`).
+    pub max_nesting_depth: usize,
+    /// Include font resource ID and size in `Page::get_data_tm()` (`false`).
+    pub data_tm_font_info: bool,
+    /// Bypass trailer `/Encrypt` rejection (`false`).
+    pub ignore_encryption: bool,
+    /// Tolerate stream filter decoding errors (`true`).
+    pub ignore_filter_decoding_errors: bool,
+    /// Skip unimplemented stream filter decoders (`true`).
+    pub ignore_missing_filter_decoders: bool,
+}
+
+impl Default for PdfParserConfig {
+    fn default() -> Self {
+        Self {
+            font_space_limit: -50,
+            horizontal_offset: " ".to_owned(),
+            retain_image_content: true,
+            decode_memory_limit: DEFAULT_DECODE_MEMORY_LIMIT,
+            max_total_decoded_bytes: DEFAULT_MAX_TOTAL_DECODED_BYTES,
+            max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
+            max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
+            data_tm_font_info: false,
+            ignore_encryption: false,
+            ignore_filter_decoding_errors: true,
+            ignore_missing_filter_decoders: true,
+        }
+    }
+}
+
+impl PdfParserConfig {
+    /// Converts this Laravel configuration section into a core [`Config`].
+    #[must_use]
+    pub fn to_core_config(&self) -> Config {
+        Config::new()
+            .with_font_space_limit(self.font_space_limit)
+            .with_horizontal_offset(self.horizontal_offset.clone())
+            .with_retain_image_content(self.retain_image_content)
+            .with_decode_memory_limit(self.decode_memory_limit)
+            .with_max_total_decoded_bytes(self.max_total_decoded_bytes)
+            .with_max_input_bytes(self.max_input_bytes)
+            .with_max_nesting_depth(self.max_nesting_depth)
+            .with_data_tm_font_info(self.data_tm_font_info)
+            .with_ignore_encryption(self.ignore_encryption)
+            .with_ignore_filter_decoding_errors(self.ignore_filter_decoding_errors)
+            .with_ignore_missing_filter_decoders(self.ignore_missing_filter_decoders)
+    }
+}
+
+/// Registers [`PdfParserConfig`] and binds a singleton [`Parser`] in the Laravel for Rust container.
+///
+/// ```
+/// use laravel::Application;
+/// use laravel_rust_pdf_parser::PdfParserServiceProvider;
+///
+/// let _builder = Application::configure().with_providers(|providers| {
+///     providers.add(PdfParserServiceProvider);
+/// });
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PdfParserServiceProvider;
+
+impl ServiceProvider for PdfParserServiceProvider {
+    fn config(&self, config: &mut LaravelConfig, env: &Env) {
+        let mut section = PdfParserConfig::default();
+        if let Some(v) = env.get::<i32>("PDF_PARSER_FONT_SPACE_LIMIT") {
+            section.font_space_limit = v;
+        }
+        if let Some(v) = env.get::<String>("PDF_PARSER_HORIZONTAL_OFFSET") {
+            section.horizontal_offset = v;
+        }
+        if let Some(v) = env.get::<bool>("PDF_PARSER_RETAIN_IMAGE_CONTENT") {
+            section.retain_image_content = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_DECODE_MEMORY_LIMIT") {
+            section.decode_memory_limit = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_TOTAL_DECODED_BYTES") {
+            section.max_total_decoded_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_INPUT_BYTES") {
+            section.max_input_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_NESTING_DEPTH") {
+            section.max_nesting_depth = v;
+        }
+        if let Some(v) = env.get::<bool>("PDF_PARSER_DATA_TM_FONT_INFO") {
+            section.data_tm_font_info = v;
+        }
+        if let Some(v) = env.get::<bool>("PDF_PARSER_IGNORE_ENCRYPTION") {
+            section.ignore_encryption = v;
+        }
+        if let Some(v) = env.get::<bool>("PDF_PARSER_IGNORE_FILTER_DECODING_ERRORS") {
+            section.ignore_filter_decoding_errors = v;
+        }
+        if let Some(v) = env.get::<bool>("PDF_PARSER_IGNORE_MISSING_FILTER_DECODERS") {
+            section.ignore_missing_filter_decoders = v;
+        }
+        config.set(section);
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        app.singleton(|app: Container| async move {
+            let section = app.config().get::<PdfParserConfig>().cloned().unwrap_or_default();
+            Ok(Parser::with_config(section.to_core_config()))
+        });
+    }
+}

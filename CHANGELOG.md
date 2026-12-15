@@ -8,4 +8,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
-- The package scaffold.
+- Independent pure-Rust core crate `laravel-rust-pdf-parser-core` implementing PDF parsing, classic and PDF 1.5 cross-reference streams (with PNG predictors and compressed `/ObjStm` object streams), five bounded stream filters (`FlateDecode`, `LZWDecode`, `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`), font/encoding/`ToUnicode` CMap decoding, `/Info` and XMP metadata extraction, content-stream layout extraction (`get_text`, `get_text_array`, `get_data_tm`, `get_text_xy`), marked content (`/ActualText`, `/ReversedChars`), Form XObjects, and inline image skipping.
+- Laravel for Rust 0.3 adapter crate `laravel-rust-pdf-parser` with `PdfParserServiceProvider` and `PdfParserConfig`.
+- Committed `cargo-fuzz` targets (`fuzz_parse_content`, `fuzz_filters`, `fuzz_cmap_and_xmp`) with synthetic seed corpora and adversarial security tests.
+- Full conformance test suite against all 144 recorded PHP fixtures and complete user documentation in `docs/`.

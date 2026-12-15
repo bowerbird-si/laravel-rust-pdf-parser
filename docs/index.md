@@ -4,6 +4,11 @@ Independent Rust implementation of the behaviour of [`smalot/pdfparser`](https:/
 
 | If you want to… | Read |
 | --- | --- |
-| Install the package and use it for the first time | [Getting started](getting-started.md) |
-| Find the Rust equivalent of a PHP call | [Migrating from PHP](migrating-from-php.md) |
+| Install the crate and parse your first PDF | [Getting started](getting-started.md) |
+| Tune memory caps, nesting depth and extraction options | [Configuration](configuration.md) |
+| Follow end-to-end text, table and metadata recipes | [Cookbook](cookbook.md) |
+| Move existing `smalot/pdfparser` PHP code to Rust | [Migrating from PHP](migrating-from-php.md) |
+| Diagnose parse errors, encoding quirks and empty pages | [Troubleshooting](troubleshooting.md) |
+| Review trust boundaries, limits and fuzzing coverage | [Security](security.md) |
+
 Community package, not affiliated with Laravel.

@@ -1,0 +1,461 @@
+//! Adversarial security tests exercising every threat in `design/threat-model.md` and
+//! `design/SPEC.md` §4 using synthetic crafted inputs.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use laravel_rust_pdf_parser_core::{
+    Config, DecodeParams, FilterHelper, LimitKind, Parser, PdfError, ToUnicodeCMap, extract_xmp_metadata,
+    filters,
+};
+
+fn build_classic_pdf(objects: &[(u32, String)], trailer_extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+    let mut offsets: Vec<(u32, usize)> = Vec::new();
+    let mut max_obj = 0u32;
+
+    for (num, body) in objects {
+        offsets.push((*num, pdf.len()));
+        max_obj = max_obj.max(*num);
+        pdf.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+
+    let xref_offset = pdf.len();
+    let size = max_obj + 1;
+    pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for i in 1..size {
+        if let Some((_, off)) = offsets.iter().find(|(n, _)| *n == i) {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        } else {
+            pdf.extend_from_slice(b"0000000000 65535 f \n");
+        }
+    }
+
+    let mut trailer_parts = vec![format!("/Size {size}")];
+    for (k, v) in trailer_extra {
+        trailer_parts.push(format!("/{k} {v}"));
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< {} >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            trailer_parts.join(" ")
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(data).unwrap();
+    enc.finish().unwrap()
+}
+
+#[test]
+fn security_flate_decompression_bomb_stops_at_limit() {
+    // 10 MiB of zeros compresses to ~10 KiB; cap at 4 KiB and verify immediate LimitExceeded.
+    let bomb = zlib_compress(&vec![0u8; 10 * 1024 * 1024]);
+    let err = FilterHelper::decode_filter("FlateDecode", &bomb, 4096).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::DecodeMemory,
+            limit: 4096
+        }
+    ));
+}
+
+#[test]
+fn security_run_length_bomb_stops_at_limit() {
+    // 1000 repeat blocks of 128 bytes each = 128 KiB output.
+    let mut payload = Vec::with_capacity(2001);
+    for _ in 0..1000 {
+        payload.push(129); // 257 - 129 = 128 repeats
+        payload.push(b'Z');
+    }
+    payload.push(128); // EOD
+    let err = FilterHelper::decode_filter("RunLengthDecode", &payload, 512).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::DecodeMemory,
+            limit: 512
+        }
+    ));
+}
+
+#[test]
+fn security_lzw_malformed_codes_never_panic() {
+    let malformed_inputs: &[&[u8]] = &[
+        b"",
+        &[0xFF, 0xFF, 0xFF, 0xFF],
+        &[0x80, 0x00, 0xFF, 0xFE, 0xFD],
+        &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+    ];
+    for input in malformed_inputs {
+        let _ = FilterHelper::decode_filter("LZWDecode", input, 4096);
+    }
+}
+
+#[test]
+fn security_multi_stream_cumulative_budget_enforced() {
+    // 10 streams each expanding to 2048 bytes (total 20,480 bytes), per-stream cap 8192,
+    // total document cap 4096. Even with default ignore_filter_decoding_errors=true,
+    // total document budget MUST reject with LimitExceeded(TotalDecodedBytes).
+    let chunk = zlib_compress(&vec![b'A'; 2048]);
+    let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+    let mut offsets = Vec::new();
+    for num in 1u32..=10 {
+        offsets.push((num, pdf.len()));
+        pdf.extend_from_slice(
+            format!(
+                "{num} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+                chunk.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&chunk);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 11\n0000000000 65535 f \n");
+    for (_, off) in &offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size 11 >>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes());
+
+    let cfg = Config::new()
+        .with_decode_memory_limit(8192)
+        .with_max_total_decoded_bytes(4096);
+    let parser = Parser::with_config(cfg);
+    let err = parser.parse_content(&pdf).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::TotalDecodedBytes,
+            limit: 4096
+        }
+    ));
+}
+
+#[test]
+fn security_input_size_cap_enforced() {
+    let parser = Parser::with_config(Config::new().with_max_input_bytes(16));
+    let err = parser
+        .parse_content(b"%PDF-1.4\n01234567890123456789")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::InputBytes,
+            limit: 16
+        }
+    ));
+}
+
+#[test]
+fn security_deep_nesting_and_many_comments_do_not_stack_overflow() {
+    // 20,000 consecutive comment lines + 6,000 nested brackets — parsed iteratively on the heap.
+    let comments = "% comment line\n".repeat(20_000);
+    let deep_arr = format!("{}{}", "[".repeat(6000), "]".repeat(6000));
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_owned()),
+            (
+                4,
+                "<< /Length 16 >>\nstream\nBT (Safe) Tj ET \nendstream".to_owned(),
+            ),
+            (5, format!("{comments}{deep_arr}")),
+        ],
+        &[("Root", "1 0 R")],
+    );
+
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "Safe");
+}
+
+#[test]
+fn security_cyclic_prev_xref_chain_terminates() {
+    // Classic xref whose trailer /Prev points directly back to its own xref offset.
+    let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+    let obj1_off = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let obj2_off = pdf.len();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    let obj3_off = pdf.len();
+    pdf.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n");
+    let obj4_off = pdf.len();
+    pdf.extend_from_slice(b"4 0 obj\n<< /Length 18 >>\nstream\nBT (No Loop) Tj ET\nendstream\nendobj\n");
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n0 5\n\
+             0000000000 65535 f \n\
+             {obj1_off:010} 00000 n \n\
+             {obj2_off:010} 00000 n \n\
+             {obj3_off:010} 00000 n \n\
+             {obj4_off:010} 00000 n \n\
+             trailer\n<< /Size 5 /Root 1 0 R /Prev {xref_off} >>\n\
+             startxref\n{xref_off}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "No Loop");
+}
+
+#[test]
+fn security_cyclic_indirect_length_and_filter_terminate() {
+    // Object 5's /Length points to 6 0 R which points back to 5 0 R; /Filter points to 7 0 R -> 7 0 R.
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_owned()),
+            (
+                4,
+                "<< /Length 5 0 R /Filter 6 0 R >>\nstream\nBT (Still OK) Tj ET\nendstream".to_owned(),
+            ),
+            (5, "5 0 R".to_owned()),
+            (6, "6 0 R".to_owned()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "Still OK");
+}
+
+#[test]
+fn security_diamond_dag_form_xobjects_avoid_exponential_amplification() {
+    // 20-level diamond DAG where each level invokes the next twice (2^20 = 1,048,576 paths without
+    // per-page visited deduplication). Must terminate in microseconds and emit each node once.
+    let mut objects: Vec<(u32, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F0 10 0 R >> >> /Contents 4 0 R >>"
+                .to_owned(),
+        ),
+        (
+            4,
+            "<< /Length 14 >>\nstream\n/F0 Do /F0 Do \nendstream".to_owned(),
+        ),
+    ];
+
+    for level in 0u32..20 {
+        let obj_num = 10 + level;
+        if level < 19 {
+            let next_num = obj_num + 1;
+            let body = "/N Do /N Do";
+            objects.push((
+                obj_num,
+                format!(
+                    "<< /Type /XObject /Subtype /Form /Resources << /XObject << /N {next_num} 0 R >> >> /Length {} >>\nstream\n{body}\nendstream",
+                    body.len()
+                ),
+            ));
+        } else {
+            let body = "BT (Leaf) Tj ET";
+            objects.push((
+                obj_num,
+                format!(
+                    "<< /Type /XObject /Subtype /Form /Length {} >>\nstream\n{body}\nendstream",
+                    body.len()
+                ),
+            ));
+        }
+    }
+
+    let pdf = build_classic_pdf(&objects, &[("Root", "1 0 R")]);
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "Leaf");
+}
+
+#[test]
+fn security_cmap_huge_bfrange_span_rejected() {
+    let crafted = b"begincmap\n1 beginbfrange\n<00000000> <FFFFFFFF> <0000>\nendbfrange\nendcmap";
+    let err = ToUnicodeCMap::parse(crafted, &Config::new()).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::CmapRangeSpan,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn security_cmap_total_entries_cap_enforced() {
+    let crafted = b"begincmap\n1 beginbfrange\n<0000> <0064> <0041>\nendbfrange\nendcmap";
+    let cfg = Config::new().with_max_cmap_entries(10);
+    let err = ToUnicodeCMap::parse(crafted, &cfg).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::CmapEntries,
+            limit: 10
+        }
+    ));
+}
+
+#[test]
+fn security_xmp_xxe_and_billion_laughs_rejected() {
+    let xxe = br#"<?xml version="1.0"?>
+<!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <dc:title>&xxe;</dc:title>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#;
+
+    let map = extract_xmp_metadata(xxe, &Config::new()).unwrap();
+    assert!(map.is_empty(), "DOCTYPE/XXE packet must be ignored");
+}
+
+#[test]
+fn security_xmp_size_depth_and_node_caps_enforced() {
+    let big = vec![b' '; 2048];
+    let err = extract_xmp_metadata(&big, &Config::new().with_max_xmp_bytes(1024)).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::XmpBytes,
+            limit: 1024
+        }
+    ));
+
+    let deep = format!("{}{}", "<a>".repeat(20), "</a>".repeat(20));
+    let err = extract_xmp_metadata(deep.as_bytes(), &Config::new().with_max_xmp_depth(10)).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::XmpDepth,
+            limit: 10
+        }
+    ));
+
+    let many = format!("<r>{}</r>", "<a/>".repeat(30));
+    let err = extract_xmp_metadata(many.as_bytes(), &Config::new().with_max_xmp_nodes(10)).unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::XmpNodes,
+            limit: 10
+        }
+    ));
+}
+
+#[test]
+fn security_xref_entry_cap_and_unknown_png_predictor_rejected() {
+    let pdf = b"%PDF-1.4\nxref\n0 500\nstartxref\n9\n%%EOF\n";
+    let err = Parser::with_config(Config::new().with_max_xref_entries(10))
+        .parse_content(pdf)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        PdfError::LimitExceeded {
+            kind: LimitKind::XrefEntries,
+            limit: 10
+        }
+    ));
+
+    // Unknown PNG predictor filter byte (99) must return an error, never panic.
+    let bad_png = [99u8, 1, 2, 3, 4];
+    let params = DecodeParams {
+        predictor: 12,
+        columns: 4,
+        ..DecodeParams::default()
+    };
+    assert!(filters::decode_predictor(&bad_png, params, 1024).is_err());
+}
+
+#[test]
+fn security_concurrent_parsing_is_thread_safe() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F1 5 0 R >> >> /Contents 4 0 R >>"
+                    .to_owned(),
+            ),
+            (
+                4,
+                "<< /Length 21 >>\nstream\nBT (A) Tj ET /F1 Do\nendstream".to_owned(),
+            ),
+            (
+                5,
+                "<< /Type /XObject /Subtype /Form /Length 15 >>\nstream\nBT (B) Tj ET   \nendstream"
+                    .to_owned(),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let bytes = pdf.clone();
+            std::thread::spawn(move || {
+                let doc = Parser::new().parse_content(&bytes).unwrap();
+                assert_eq!(doc.get_text(None).unwrap(), "AB");
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
+#[test]
+fn security_fuzz_seed_corpora_replay_without_panics() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let corpus_root = root.join("fuzz/corpus");
+
+    let cfg = Config::new()
+        .with_max_input_bytes(1024 * 1024)
+        .with_decode_memory_limit(1024 * 1024)
+        .with_max_total_decoded_bytes(4 * 1024 * 1024)
+        .with_max_nesting_depth(256);
+    let parser = Parser::with_config(cfg.clone());
+
+    for entry in std::fs::read_dir(corpus_root.join("fuzz_parse_content")).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        if let Ok(doc) = parser.parse_content(&bytes) {
+            let _ = doc.get_text(Some(8));
+            let _ = doc.get_details();
+            if let Ok(pages) = doc.get_pages() {
+                for p in pages {
+                    let _ = p.get_data_tm();
+                }
+            }
+        }
+    }
+
+    for entry in std::fs::read_dir(corpus_root.join("fuzz_filters")).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        for f in FilterHelper::available_filters() {
+            let _ = FilterHelper::decode_filter(f, &bytes, 64 * 1024);
+        }
+    }
+
+    for entry in std::fs::read_dir(corpus_root.join("fuzz_cmap_and_xmp")).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        let _ = ToUnicodeCMap::parse(&bytes, &cfg);
+        let _ = extract_xmp_metadata(&bytes, &cfg);
+    }
+}

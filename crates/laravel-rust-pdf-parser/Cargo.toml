@@ -3,8 +3,8 @@ name = "laravel-rust-pdf-parser"
 description = "Independent Rust implementation of the behaviour of smalot/pdfparser: PDF parsing, text extraction, font decoding and metadata reading for Laravel for Rust. Community package, not affiliated with Laravel."
 documentation = "https://docs.rs/laravel-rust-pdf-parser"
 readme = "README.md"
-keywords = ["laravel", "pdf-parser", "pdfparser", "smalot"]
-categories = ["web-programming"]
+keywords = ["laravel", "pdf-parser", "pdfparser", "smalot", "pdf"]
+categories = ["web-programming", "parsing"]
 include = ["src/**", "examples/**", "README.md", "LICENSE", "NOTICE", "Cargo.toml"]
 version.workspace = true
 edition.workspace = true
@@ -15,6 +15,11 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+laravel-rust = { version = "0.3", default-features = false }
+laravel-rust-pdf-parser-core = { version = "0.1.0", path = "../laravel-rust-pdf-parser-core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
 workspace = true

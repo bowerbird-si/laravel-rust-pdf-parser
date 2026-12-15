@@ -1,0 +1,11 @@
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+1 beginbfchar
+<0003> <00660069>
+endbfchar
+1 beginbfrange
+<0010> <0013> <0041>
+endbfrange
+endcmap
