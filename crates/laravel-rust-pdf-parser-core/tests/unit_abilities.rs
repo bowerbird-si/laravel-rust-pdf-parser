@@ -263,3 +263,60 @@ fn xmp_empty_leaf_omitted_and_empty_container_collapses_to_empty_string() {
     assert_eq!(map.get("dc:subject").and_then(|v| v.as_str()), Some(""));
     assert_eq!(map.get("dc:title").and_then(|v| v.as_str()), Some("Kept"));
 }
+
+#[test]
+fn page_fpdf_xobject_page_helper_extracts_form_xobject_as_page() {
+    let pdf = concat!(
+        "%PDF-1.4\n",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Tpl1 5 0 R /Im1 6 0 R >> >> /Contents 7 0 R >>\nendobj\n",
+        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n",
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Length 49 >>\nstream\nBT /F1 12 Tf 72 720 Td (Embedded FPDI Page) Tj ET\nendstream\nendobj\n",
+        "6 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\n\0\nendstream\nendobj\n",
+        "7 0 obj\n<< /Length 8 >>\nstream\n/Tpl1 Do\nendstream\nendobj\n",
+        "8 0 obj\n<< /Producer (FPDF 1.86) >>\nendobj\n",
+    );
+    let mut bytes = pdf.as_bytes().to_vec();
+    let xref_off = bytes.len();
+    let find_off = |needle: &[u8]| {
+        pdf.as_bytes()
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap()
+    };
+    let offs = [
+        find_off(b"1 0 obj"),
+        find_off(b"2 0 obj"),
+        find_off(b"3 0 obj"),
+        find_off(b"4 0 obj"),
+        find_off(b"5 0 obj"),
+        find_off(b"6 0 obj"),
+        find_off(b"7 0 obj"),
+        find_off(b"8 0 obj"),
+    ];
+    bytes.extend_from_slice(b"xref\n0 9\n0000000000 65535 f \n");
+    for o in offs {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!("trailer\n<< /Size 9 /Root 1 0 R /Info 8 0 R >>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes(),
+    );
+
+    let doc = Parser::new().parse_content(&bytes).unwrap();
+    let page = &doc.get_pages().unwrap()[0];
+    assert!(page.is_fpdf());
+
+    let embedded = page.fpdf_xobject_page("Tpl1").unwrap();
+    assert_eq!(embedded.get_text(), "Embedded FPDI Page ");
+    assert_eq!(embedded.get_text_array(), vec!["Embedded FPDI Page"]);
+    let tm = embedded.get_data_tm();
+    assert_eq!(tm.len(), 1);
+    assert_eq!(tm[0].text, "Embedded FPDI Page");
+    assert_eq!(tm[0].matrix[4], 72.0);
+    assert_eq!(tm[0].matrix[5], 720.0);
+
+    // Non-Form XObject (Image) and missing names return None.
+    assert!(page.fpdf_xobject_page("Im1").is_none());
+    assert!(page.fpdf_xobject_page("NoSuchXObj").is_none());
+}

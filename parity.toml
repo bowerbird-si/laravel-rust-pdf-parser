@@ -577,10 +577,10 @@ tests = [
 [[ability]]
 id = "page.fpdf_compat"
 upstream = "Page::isFpdf() / getPDFObjectForFpdf() / createPDFObjectForFpdf() / createPageForFpdf()"
-status = "diverged"
-reason = "Exposes immutable Document::is_fpdf() and Page::is_fpdf() detection; PHP's mutating class-cloning constructors are omitted in favour of immutable Document inspection (ADR 0003)."
+status = "covered"
 tests = [
     "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_get_fonts_lookup_and_raw_commands_and_fpdf_detection",
+    "crates/laravel-rust-pdf-parser-core/tests/unit_abilities.rs::page_fpdf_xobject_page_helper_extracts_form_xobject_as_page",
 ]
 
 # --- Fonts, Encodings & Text Decoding (12) ---

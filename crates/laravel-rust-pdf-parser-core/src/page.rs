@@ -83,6 +83,33 @@ impl<'doc> Page<'doc> {
         self.doc.is_fpdf()
     }
 
+    /// Wraps a named Form XObject referenced by this page as a read-only [`Page`] view for
+    /// FPDF/FPDI documents that embed imported pages inside Form XObjects.
+    ///
+    /// Returns `None` if `xobject_name` does not resolve to a `/Subtype /Form` XObject.
+    ///
+    /// PHP equivalent: `Page::createPageForFpdf()` / `Page::getPDFObjectForFpdf()`.
+    #[must_use]
+    pub fn fpdf_xobject_page(&self, xobject_name: &str) -> Option<Page<'doc>> {
+        let xobj = self.get_xobject(xobject_name).or_else(|| {
+            let cleaned = clean_numeric_key(xobject_name);
+            if cleaned.is_empty() {
+                None
+            } else {
+                self.get_xobject(&cleaned)
+            }
+        })?;
+        if *xobj.kind() != ObjectKind::FormXObject {
+            return None;
+        }
+        Some(Page::new(
+            self.doc,
+            xobj.id(),
+            self.page_number,
+            self.effective_font_refs(),
+        ))
+    }
+
     /// Returns the page's fonts indexed by exact resource name and numeric-cleaned fallback key.
     ///
     /// Inherits fonts from ancestor `/Pages` nodes when the page defines none of its own.
@@ -291,6 +318,13 @@ impl<'doc> Page<'doc> {
     }
 
     fn resolve_contents(&self) -> Option<Vec<u8>> {
+        // Form XObject wrapped via `fpdf_xobject_page` stores its content stream directly on the
+        // object rather than in `/Contents`.
+        if let Some(obj) = self.object()
+            && *obj.kind() == ObjectKind::FormXObject
+        {
+            return obj.content().map(<[u8]>::to_vec);
+        }
         let contents_el = self.header().get("Contents");
         if contents_el.is_missing() || contents_el.is_null() {
             return None;

@@ -64,7 +64,7 @@ fn parse_document(path: &str) -> Result<(), laravel_rust_pdf_parser::PdfError> {
 | `Page::getTextXY($x, $y, $xe, $ye)` | `Page::get_text_xy(Option<f64>, Option<f64>, f64, f64)` |
 | `Page::getPageNumber()` | `Page::page_number() -> usize` |
 | `Page::extractRawData()` / `getDataCommands()` | `Page::extract_raw_data()` / `Page::get_data_commands()` |
-| `Page::isFpdf()` | `Page::is_fpdf()` / `Document::is_fpdf()` |
+| `Page::isFpdf()` / `createPageForFpdf()` | `Page::is_fpdf()` / `Page::fpdf_xobject_page(&str)` |
 | `Font::getName()` / `getType()` / `getDetails()` | `Font::name()` / `Font::font_type()` / `Font::details(bool)` |
 | `Font::decodeText()` / `decodeContent()` | `Font::decode_text()` / `Font::decode_content()` |
 | `Font::translateChar()` / `setTable()` | `Font::translate_char()` / `Font::set_table()` |
@@ -83,5 +83,4 @@ fn parse_document(path: &str) -> Result<(), laravel_rust_pdf_parser::PdfError> {
 - **Escaped backslash `\\` in literal strings (`object.element.strings`):** Follows ISO 32000-1 §7.3.4.2 Table 3 by decoding `\\` inside `(...)` literal strings to a single backslash `\`. PHP v2.15.0 drops `\\` in `ElementString` and content-stream literal strings.
 - **PNG predictors in XRef streams (`xref.stream.png_predictor`):** Implements PNG Sub (11), Up (12), Average (13), and Paeth (14) strictly per RFC 2083 §6 / ISO 32000-1 §7.4.4.4 using reconstructed left/up/up-left bytes.
 - **Typed `TextMatrixEntry` and `MetadataValue`:** `Page::get_data_tm()` returns strongly typed `[f64; 6]` matrices instead of PHP's mixed string/number arrays.
-- **FPDF/FPDI mutating object constructors (`page.fpdf_compat`):** Exposes `Document::is_fpdf()` and `Page::is_fpdf()` to detect FPDF-generated PDFs; PHP's mutating `createPageForFpdf` / `createPDFObjectForFpdf` class-cloning helpers are omitted in favour of immutable `Document` inspection.
 - **Typed errors (`PdfError`):** All failures return a `#[non_exhaustive]` `PdfError` enum rather than untyped PHP `\Exception` strings.
