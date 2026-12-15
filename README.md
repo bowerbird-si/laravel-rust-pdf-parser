@@ -71,6 +71,9 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-pdf-parser/blob/mai
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-go-pdf-parser`](https://github.com/bowerbird-si/laravel-go-pdf-parser): the Go version of this package.
 <!-- /kit:related -->
 
 ## Contributing
