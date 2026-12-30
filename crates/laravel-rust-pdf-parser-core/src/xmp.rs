@@ -20,6 +20,13 @@ pub fn extract_xmp_metadata(
     input: &[u8],
     config: &Config,
 ) -> Result<BTreeMap<String, MetadataValue>, PdfError> {
+    read_packet(input, config, &mut 0)
+}
+pub(crate) fn read_packet(
+    input: &[u8],
+    config: &Config,
+    nodes: &mut usize,
+) -> Result<BTreeMap<String, MetadataValue>, PdfError> {
     if input.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -34,7 +41,7 @@ pub fn extract_xmp_metadata(
         return Ok(BTreeMap::new());
     };
 
-    let parsed = match parse_xmp_xml(xml, config) {
+    let parsed = match parse_xmp_xml(xml, config, nodes) {
         Ok(Some(map)) => map,
         Ok(None) => return Ok(BTreeMap::new()),
         Err(err) => return Err(err),
@@ -69,7 +76,11 @@ struct ElementFrame {
 }
 
 /// Parses XMP XML into a property map; returns `Ok(None)` on malformed XML or DTD declarations.
-fn parse_xmp_xml(xml: &str, config: &Config) -> Result<Option<BTreeMap<String, MetadataValue>>, PdfError> {
+fn parse_xmp_xml(
+    xml: &str,
+    config: &Config,
+    nodes: &mut usize,
+) -> Result<Option<BTreeMap<String, MetadataValue>>, PdfError> {
     let bytes = xml.as_bytes();
     let mut pos = 0usize;
     let mut root_map = BTreeMap::new();
@@ -143,6 +154,13 @@ fn parse_xmp_xml(xml: &str, config: &Config) -> Result<Option<BTreeMap<String, M
             pos = next_pos;
 
             total_nodes += 1 + attrs.len();
+            *nodes += 1 + attrs.len();
+            if *nodes > config.max_total_xmp_nodes() {
+                return Err(PdfError::LimitExceeded {
+                    kind: LimitKind::TotalXmpNodes,
+                    limit: config.max_total_xmp_nodes(),
+                });
+            }
             if config.max_xmp_nodes() > 0 && total_nodes > config.max_xmp_nodes() {
                 return Err(PdfError::LimitExceeded {
                     kind: LimitKind::XmpNodes,

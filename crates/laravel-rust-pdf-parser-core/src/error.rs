@@ -22,6 +22,10 @@ pub enum LimitKind {
     TextDecodeBytes,
     /// Maximum inline image header and unsuccessful search bytes.
     InlineBytes,
+    /// Maximum inline and indirect fonts per document.
+    Fonts,
+    /// Maximum XMP nodes across all packets per document.
+    TotalXmpNodes,
     /// Maximum content bytes scanned.
     ScanBytes,
     /// Maximum page content references.
@@ -66,6 +70,8 @@ impl fmt::Display for LimitKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::ContentReferences => "max_content_references",
+            Self::Fonts => "max_fonts",
+            Self::TotalXmpNodes => "max_total_xmp_nodes",
             Self::ScanBytes => "max_scan_bytes",
             Self::InlineBytes => "max_inline_bytes",
             Self::TextDecodeBytes => "max_text_decode_bytes",

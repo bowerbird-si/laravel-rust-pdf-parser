@@ -13,7 +13,7 @@ pub const DEFAULT_MAX_NESTING_DEPTH: usize = 5000;
 /// Default maximum cross-reference entries per document.
 pub const DEFAULT_MAX_XREF_ENTRIES: usize = 1_000_000;
 /// Default maximum indirect objects per document (including compressed object streams).
-pub const DEFAULT_MAX_OBJECTS: usize = 300_000;
+pub const DEFAULT_MAX_OBJECTS: usize = 200_000;
 /// Default maximum `/Prev` cross-reference section chain hops.
 pub const DEFAULT_MAX_XREF_SECTIONS: usize = 1024;
 /// Default maximum indirect reference resolution hops.
@@ -80,6 +80,8 @@ pub struct Config {
     max_page_tokens: usize,
     max_content_references: usize,
     max_text_decode_bytes: usize,
+    max_fonts: usize,
+    max_total_xmp_nodes: usize,
     max_scan_bytes: usize,
     max_inline_bytes: usize,
     max_forms: usize,
@@ -115,6 +117,8 @@ impl Config {
             ("max_page_tokens", self.max_page_tokens),
             ("max_content_references", self.max_content_references),
             ("max_text_decode_bytes", self.max_text_decode_bytes),
+            ("max_fonts", self.max_fonts),
+            ("max_total_xmp_nodes", self.max_total_xmp_nodes),
             ("max_scan_bytes", self.max_scan_bytes),
             ("max_inline_bytes", self.max_inline_bytes),
             ("max_forms", self.max_forms),
@@ -156,10 +160,12 @@ impl Config {
             max_xref_sections: DEFAULT_MAX_XREF_SECTIONS,
             max_indirection_depth: DEFAULT_MAX_INDIRECTION_DEPTH,
             max_page_tree_depth: DEFAULT_MAX_PAGE_TREE_DEPTH,
-            max_values: 2_000_000,
+            max_values: 1_750_000,
             max_page_tokens: 1_000_000,
             max_content_references: 1_000_000,
             max_text_decode_bytes: 128 << 20,
+            max_fonts: 20_000,
+            max_total_xmp_nodes: 100_000,
             max_scan_bytes: 268_435_456,
             max_inline_bytes: 33_554_432,
             max_forms: 100_000,
@@ -409,7 +415,7 @@ impl Config {
         self.max_objects
     }
 
-    /// Sets [`Self::max_objects`].
+    /// Sets [`Self::max_objects`] (default 200,000).
     #[must_use]
     pub fn with_max_objects(mut self, limit: usize) -> Self {
         self.max_objects = limit;
@@ -546,7 +552,7 @@ impl Config {
     pub fn max_values(&self) -> usize {
         self.max_values
     }
-    /// Sets the limit on parsed object values (default 2_000_000).
+    /// Sets the limit on parsed object values (default 1_750_000).
     #[must_use]
     pub fn with_max_values(mut self, limit: usize) -> Self {
         self.max_values = limit;
@@ -596,6 +602,32 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Returns the limit on inline and indirect fonts per document (default 20_000).
+    #[must_use]
+    pub fn max_fonts(&self) -> usize {
+        self.max_fonts
+    }
+    /// Sets the limit on inline and indirect fonts per document (default 20_000).
+    #[must_use]
+    pub fn with_max_fonts(mut self, limit: usize) -> Self {
+        self.max_fonts = limit;
+        self
+    }
+}
+impl Config {
+    /// Returns the limit on XMP nodes across all packets per document (default 100_000).
+    #[must_use]
+    pub fn max_total_xmp_nodes(&self) -> usize {
+        self.max_total_xmp_nodes
+    }
+    /// Sets the limit on XMP nodes across all packets per document (default 100_000).
+    #[must_use]
+    pub fn with_max_total_xmp_nodes(mut self, limit: usize) -> Self {
+        self.max_total_xmp_nodes = limit;
+        self
+    }
+}
 impl Config {
     /// Returns the limit on content bytes scanned.
     #[must_use]

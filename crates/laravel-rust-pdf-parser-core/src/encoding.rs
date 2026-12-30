@@ -5,6 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
+type Table = [Option<u32>; 256];
+type LazyTable = Arc<OnceLock<Box<Table>>>;
+pub(crate) type Differences = Arc<[Element]>;
 
 use crate::element::{Element, Header, MetadataValue};
 use crate::error::PdfError;
@@ -442,12 +446,20 @@ pub fn glyph_name_to_unicode(name: &str) -> Option<u32> {
 /// assert_eq!(enc.translate_char(65), Some(0x00C1));
 /// assert_eq!(enc.translate_char(66), Some(0x20AC));
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Encoding {
     base_encoding: String,
-    differences_raw: Option<String>,
-    /// 256-entry table mapping single byte code -> Unicode code point.
-    table: [Option<u32>; 256],
+    differences: Option<Differences>,
+    base: Base,
+    table: LazyTable,
+}
+
+impl PartialEq for Encoding {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.base_encoding == other.base_encoding
+            && self.differences == other.differences
+    }
 }
 
 impl Encoding {
@@ -455,42 +467,72 @@ impl Encoding {
     ///
     /// Returns [`PdfError::EncodingNotFound`] if `/BaseEncoding` specifies an unknown encoding.
     pub fn from_header(header: &Header) -> Result<Self, PdfError> {
-        let raw_base = header.get("BaseEncoding").as_name().unwrap_or("");
-        let (base_encoding, mut table) = if raw_base.is_empty() {
-            ("Ansi".to_owned(), base_table_for("StandardEncoding")?)
+        Self::with_differences(
+            header,
+            header
+                .get("Differences")
+                .as_array()
+                .map(|items| Self::differences(items.iter())),
+        )
+    }
+
+    pub(crate) fn differences<'a>(items: impl Iterator<Item = &'a Element>) -> Differences {
+        items
+            .filter(|v| matches!(v, Element::Name(_) | Element::Numeric(_)))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn with_differences(
+        header: &Header,
+        differences: Option<Differences>,
+    ) -> Result<Self, PdfError> {
+        let raw = header.get("BaseEncoding").as_name().unwrap_or("");
+        let base = match raw {
+            "" | "StandardEncoding" => Base::Standard,
+            "WinAnsiEncoding" | "Ansi" => Base::Ansi,
+            "MacRomanEncoding" => Base::MacRoman,
+            "ISOLatin1Encoding" => Base::Latin1,
+            "ISOLatin9Encoding" => Base::Latin9,
+            "PDFDocEncoding" => Base::PdfDoc,
+            other => return Err(PdfError::EncodingNotFound(other.to_owned())),
+        };
+        static BASES: [OnceLock<LazyTable>; 6] = [const { OnceLock::new() }; 6];
+        let table = if differences.as_ref().is_none_or(|d| d.is_empty()) {
+            BASES[base as usize].get_or_init(LazyTable::default).clone()
         } else {
-            (raw_base.to_owned(), base_table_for(raw_base)?)
+            LazyTable::default()
         };
-
-        let differences_raw = match header.get("Differences") {
-            Element::Array(items) => {
-                let mut code: usize = 0;
-                for item in items {
-                    match item {
-                        Element::Numeric(n) if n.is_finite() && *n >= 0.0 => {
-                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                            {
-                                code = *n as usize;
-                            }
-                        }
-                        Element::Name(glyph) => {
-                            if code < 256 {
-                                table[code] = glyph_name_to_unicode(glyph);
-                            }
-                            code = code.saturating_add(1);
-                        }
-                        _ => {}
-                    }
-                }
-                Some(Element::Array(items.clone()).to_pdf_string())
-            }
-            _ => None,
-        };
-
         Ok(Self {
-            base_encoding,
-            differences_raw,
+            base_encoding: if raw.is_empty() { "Ansi" } else { raw }.to_owned(),
+            base,
+            differences,
             table,
+        })
+    }
+
+    fn mapping(&self) -> &Table {
+        self.table.get_or_init(|| {
+            let mut table = Box::new(self.base.table());
+            let mut code = 0usize;
+            for item in self.differences.iter().flat_map(|d| d.iter()) {
+                match item {
+                    Element::Numeric(n) if n.is_finite() && *n >= 0.0 => {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        {
+                            code = *n as usize;
+                        }
+                    }
+                    Element::Name(glyph) => {
+                        if code < 256 {
+                            table[code] = glyph_name_to_unicode(glyph);
+                        }
+                        code = code.saturating_add(1);
+                    }
+                    _ => {}
+                }
+            }
+            table
         })
     }
 
@@ -505,7 +547,7 @@ impl Encoding {
     /// PHP equivalent: `Encoding::translateChar(int $dec)`.
     #[must_use]
     pub fn translate_char(&self, code: u8) -> Option<u32> {
-        self.table[usize::from(code)]
+        self.mapping()[usize::from(code)]
     }
 
     /// Decodes a byte slice through this encoding dictionary to UTF-8.
@@ -513,7 +555,7 @@ impl Encoding {
     pub fn decode_bytes(&self, bytes: &[u8]) -> String {
         let mut out = String::with_capacity(bytes.len());
         for &b in bytes {
-            if let Some(cp) = self.table[usize::from(b)]
+            if let Some(cp) = self.mapping()[usize::from(b)]
                 && let Some(ch) = char::from_u32(cp)
             {
                 out.push(ch);
@@ -534,8 +576,11 @@ impl Encoding {
             "BaseEncoding".to_owned(),
             MetadataValue::String(self.base_encoding.clone()),
         );
-        if let Some(ref diff) = self.differences_raw {
-            out.insert("Differences".to_owned(), MetadataValue::String(diff.clone()));
+        if let Some(ref diff) = self.differences {
+            out.insert(
+                "Differences".to_owned(),
+                MetadataValue::String(Element::Array(diff.to_vec()).to_pdf_string()),
+            );
         }
         out.insert("Type".to_owned(), MetadataValue::String("Encoding".to_owned()));
         out
@@ -548,43 +593,31 @@ impl fmt::Display for Encoding {
     }
 }
 
-fn base_table_for(name: &str) -> Result<[Option<u32>; 256], PdfError> {
-    let mut table = [None; 256];
-    match name {
-        "WinAnsiEncoding" | "Ansi" => {
-            for b in 0u8..=255 {
-                table[usize::from(b)] = Some(u32::from(win_ansi_byte(b)));
-            }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Base {
+    Standard,
+    Ansi,
+    MacRoman,
+    Latin1,
+    Latin9,
+    PdfDoc,
+}
+
+impl Base {
+    fn table(self) -> Table {
+        let mut table = [None; 256];
+        for b in 0u8..=255 {
+            table[usize::from(b)] = match self {
+                Self::Standard => Some(u32::from(standard_encoding_byte(b))),
+                Self::Ansi => Some(u32::from(win_ansi_byte(b))),
+                Self::MacRoman => Some(u32::from(mac_roman_byte(b))),
+                Self::Latin1 => Some(u32::from(b)),
+                Self::Latin9 => Some(u32::from(iso_latin9_byte(b))),
+                Self::PdfDoc => convert_pdf_doc_to_utf8(&[b]).chars().next().map(u32::from),
+            };
         }
-        "MacRomanEncoding" => {
-            for b in 0u8..=255 {
-                table[usize::from(b)] = Some(u32::from(mac_roman_byte(b)));
-            }
-        }
-        "StandardEncoding" => {
-            for b in 0u8..=255 {
-                table[usize::from(b)] = Some(u32::from(standard_encoding_byte(b)));
-            }
-        }
-        "ISOLatin1Encoding" => {
-            for b in 0u8..=255 {
-                table[usize::from(b)] = Some(u32::from(b));
-            }
-        }
-        "ISOLatin9Encoding" => {
-            for b in 0u8..=255 {
-                table[usize::from(b)] = Some(u32::from(iso_latin9_byte(b)));
-            }
-        }
-        "PDFDocEncoding" => {
-            for b in 0u8..=255 {
-                let s = convert_pdf_doc_to_utf8(&[b]);
-                table[usize::from(b)] = s.chars().next().map(u32::from);
-            }
-        }
-        other => return Err(PdfError::EncodingNotFound(other.to_owned())),
+        table
     }
-    Ok(table)
 }
 
 /// Provenance: ISO 32000-1:2008 Annex D (Latin Character Set and Encodings, Table D.1–D.2),
@@ -967,3 +1000,21 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("zdotaccent", 0x017C),
     ("zero", 0x0030),
 ];
+
+#[test]
+fn shared_base_tables() -> Result<(), PdfError> {
+    let a = Encoding::from_header(&Header::parse(b"<< /BaseEncoding /WinAnsiEncoding >>", 64)?)?;
+    let b = Encoding::from_header(&Header::parse(
+        b"<< /BaseEncoding /WinAnsiEncoding /Differences [] >>",
+        64,
+    )?)?;
+    let c = Encoding::from_header(&Header::parse(
+        b"<< /BaseEncoding /WinAnsiEncoding /Differences [65 /B] >>",
+        64,
+    )?)?;
+    assert!(Arc::ptr_eq(&a.table, &b.table));
+    assert!(c.table.get().is_none());
+    assert_eq!(c.translate_char(65), Some(66));
+    assert_eq!(a.translate_char(65), Some(65));
+    Ok(())
+}

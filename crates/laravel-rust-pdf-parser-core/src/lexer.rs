@@ -392,7 +392,7 @@ pub fn parse_array_element(input: &[u8], max_nesting_depth: usize) -> Option<(El
 ///
 /// PHP equivalent: `ElementStruct::parse` / `Header::parse`.
 pub fn parse_header(input: &[u8], max_nesting_depth: usize) -> Result<(Header, usize), PdfError> {
-    header_counted(input, max_nesting_depth, &mut ValueCounter::new(2_000_000))
+    header_counted(input, max_nesting_depth, &mut ValueCounter::new(1_750_000))
 }
 pub(crate) fn header_counted(
     input: &[u8],
@@ -442,7 +442,7 @@ pub fn parse_element_at(
         input,
         start_pos,
         max_nesting_depth,
-        &mut ValueCounter::new(2_000_000),
+        &mut ValueCounter::new(1_750_000),
     )
 }
 pub(crate) struct ValueCounter {

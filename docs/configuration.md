@@ -17,11 +17,13 @@ Build a `Config` with chained `with_*` methods and pass it to `Parser::with_conf
 | `with_retain_image_content(bool)` | `PDF_PARSER_RETAIN_IMAGE_CONTENT` | `true` | When `false`, skips decoding and storing `/Type /XObject /Subtype /Image` stream bytes. |
 | `with_decode_memory_limit(usize)` | `PDF_PARSER_DECODE_MEMORY_LIMIT` | `33_554_432` (32 MiB) | Maximum decompressed bytes per stream. |
 | `with_max_total_decoded_bytes(usize)` | `PDF_PARSER_MAX_TOTAL_DECODED_BYTES` | `134_217_728` (128 MiB) | Cumulative decoded byte cap across all streams in one document. |
-| `with_max_values(usize)` | `PDF_PARSER_MAX_VALUES` | `2_000_000` | Maximum parsed object values. |
+| `with_max_values(usize)` | `PDF_PARSER_MAX_VALUES` | `1_750_000` | Maximum parsed object values. |
 | `with_max_page_tokens(usize)` | `PDF_PARSER_MAX_PAGE_TOKENS` | `1_000_000` | Maximum content tokens per page. |
 | `with_max_total_tokens(usize)` | `PDF_PARSER_MAX_TOTAL_TOKENS` | `20_000_000` | Maximum content tokens per document text call. |
 | `with_max_content_references(usize)` | `PDF_PARSER_MAX_CONTENT_REFERENCES` | `1_000_000` | Maximum page content references. |
 | `with_max_text_decode_bytes(usize)` | `PDF_PARSER_MAX_TEXT_DECODE_BYTES` | `134_217_728` | Input and output of text decoding per call. |
+| `with_max_fonts(usize)` | `PDF_PARSER_MAX_FONTS` | `20_000` | Maximum inline and indirect fonts per document (default 20_000). |
+| `with_max_total_xmp_nodes(usize)` | `PDF_PARSER_MAX_TOTAL_XMP_NODES` | `100_000` | Maximum XMP nodes across all packets per document (default 100_000). |
 | `with_max_scan_bytes(usize)` | `PDF_PARSER_MAX_SCAN_BYTES` | `268_435_456` | Maximum content bytes scanned. |
 | `with_max_inline_bytes(usize)` | `PDF_PARSER_MAX_INLINE_BYTES` | `33_554_432` | Maximum inline image header and unsuccessful search bytes. |
 | `with_max_forms(usize)` | `PDF_PARSER_MAX_FORMS` | `100_000` | Maximum form visits. |
@@ -40,7 +42,7 @@ The parser checks these structural limits during traversal.
 | Method | Default | Guarded structure |
 | --- | --- | --- |
 | `with_max_xref_entries(usize)` | `1_000_000` | Total cross-reference entries per document |
-| `with_max_objects(usize)` | `300_000` | Total indirect objects including `/ObjStm` expansions |
+| `with_max_objects(usize)` | `200_000` | Total indirect objects including `/ObjStm` expansions |
 | `with_max_xref_sections(usize)` | `1024` | `/Prev` incremental cross-reference hops |
 | `with_max_indirection_depth(usize)` | `64` | Chained indirect object reference lookups |
 | `with_max_page_tree_depth(usize)` | `1024` | Nested `/Pages` tree depth |

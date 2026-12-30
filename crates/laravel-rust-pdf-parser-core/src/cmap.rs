@@ -9,8 +9,9 @@ use crate::error::{LimitKind, PdfError};
 use crate::lexer::{decode_utf16be_units, is_pdf_whitespace};
 
 /// A parsed `ToUnicode` CMap translation table mapping character codes to UTF-8 strings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct ToUnicodeCMap {
+    pub(crate) width_index: std::sync::OnceLock<crate::font::WidthIndex>,
     /// Source byte width determined from `begincodespacerange` / `beginbfchar` (at least 1).
     pub from_bytes: usize,
     /// Upper codespace byte width (at least 1).
@@ -18,6 +19,15 @@ pub struct ToUnicodeCMap {
     /// Mapping from big-endian integer character code to decoded UTF-8 text.
     pub table: HashMap<u32, String>,
     ranges: Vec<(u32, u32, Vec<u16>)>,
+}
+
+impl PartialEq for ToUnicodeCMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.from_bytes == other.from_bytes
+            && self.to_bytes == other.to_bytes
+            && self.table == other.table
+            && self.ranges == other.ranges
+    }
 }
 
 impl ToUnicodeCMap {
@@ -72,6 +82,7 @@ impl ToUnicodeCMap {
             to_bytes: 1,
             table: HashMap::new(),
             ranges: vec![],
+            width_index: Default::default(),
         };
         let mut mappings = 0usize;
         let mut saw_codespace = false;

@@ -52,6 +52,8 @@ pub struct Document {
     resources: HashMap<(ObjectId, bool), PageFonts>,
     font_order: Vec<ObjectId>,
     encodings: HashMap<ObjectId, Arc<Encoding>>,
+    differences: HashMap<ObjectId, crate::encoding::Differences>,
+    xmp_nodes: usize,
     xmp_metadata: BTreeMap<String, MetadataValue>,
 }
 
@@ -85,6 +87,8 @@ impl Document {
             resources: HashMap::new(),
             font_order: Vec::new(),
             encodings: HashMap::new(),
+            differences: HashMap::new(),
+            xmp_nodes: 0,
             xmp_metadata: BTreeMap::new(),
         }
     }
@@ -123,7 +127,7 @@ impl Document {
     ///
     /// PHP equivalent: `Document::extractXMPMetadata(string $content)`.
     pub fn extract_xmp_metadata(&mut self, xml: &[u8]) -> Result<(), PdfError> {
-        let extracted = xmp::extract_xmp_metadata(xml, &self.config)?;
+        let extracted = xmp::read_packet(xml, &self.config, &mut self.xmp_nodes)?;
         for (k, v) in extracted {
             self.xmp_metadata.insert(k, v);
         }
@@ -136,12 +140,30 @@ impl Document {
     /// PHP equivalent: `Document::init()`.
     pub fn init(&mut self) -> Result<(), PdfError> {
         self.cached_pages.take();
+        self.xmp_nodes = 0;
         self.dictionary.clear();
         self.encodings.clear();
         self.fonts.clear();
         let mut resources = HashMap::new();
         let mut sets = HashMap::new();
         let mut inline = Vec::new();
+        let mut count = self
+            .objects
+            .iter()
+            .filter(|o| o.header().get("Type").as_name() == Some("Font"))
+            .count();
+        let limit = self.config.max_fonts();
+        let check_fonts = |n| {
+            if n > limit {
+                Err(PdfError::LimitExceeded {
+                    kind: crate::LimitKind::Fonts,
+                    limit,
+                })
+            } else {
+                Ok(())
+            }
+        };
+        check_fonts(count)?;
         let mut next = u32::MAX;
         for obj in &self.objects {
             let h = obj.header();
@@ -170,6 +192,10 @@ impl Document {
                     for (name, v) in sub.elements() {
                         let id = match v {
                             Element::Dict(h) if font => {
+                                count += 1;
+                                if count > limit {
+                                    return Arc::new(set);
+                                }
                                 // Inline fonts have no indirect IDs. Keep their handles out of the object index.
                                 while self.object_index.contains_key(&ObjectId::new(next, u16::MAX)) {
                                     next = next.saturating_sub(1);
@@ -200,6 +226,7 @@ impl Document {
                     set.lookup.extend(set.pairs.iter().cloned());
                     Arc::new(set)
                 });
+                check_fonts(count)?;
                 resources.insert((obj.id(), font), Arc::clone(set));
             }
         }
@@ -248,6 +275,26 @@ impl Document {
         encoding_ids.extend(inline.iter().filter_map(|(_, h)| h.get("Encoding").as_xref()));
         encoding_ids.sort_unstable();
         encoding_ids.dedup();
+        self.differences.clear();
+        for header in self
+            .objects
+            .iter()
+            .map(crate::PdfObject::header)
+            .chain(inline.iter().map(|(_, h)| h))
+        {
+            for h in [Some(header), header.get("Encoding").as_dict()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(obj) = self.resolve_object(h.get("Differences"))
+                    && !self.differences.contains_key(&obj.id())
+                {
+                    let id = obj.id();
+                    let items = Encoding::differences(obj.header().elements().iter().map(|(_, el)| el));
+                    self.differences.insert(id, items);
+                }
+            }
+        }
         for id in encoding_ids {
             if let Some(obj) = self.get_object_by_id(id)
                 && let Ok(enc) = self.encoding_from_header(obj.header())
@@ -356,13 +403,12 @@ impl Document {
     }
 
     fn encoding_from_header(&self, h: &Header) -> Result<Encoding, PdfError> {
-        if let Some(obj) = self.resolve_object(h.get("Differences")) {
-            let mut resolved = h.clone();
-            resolved.set(
-                "Differences",
-                Element::Array(obj.header().elements().iter().map(|(_, el)| el.clone()).collect()),
-            );
-            Encoding::from_header(&resolved)
+        if let Some(items) = h
+            .get("Differences")
+            .as_xref()
+            .and_then(|id| self.differences.get(&id))
+        {
+            Encoding::with_differences(h, Some(items.clone()))
         } else {
             Encoding::from_header(h)
         }

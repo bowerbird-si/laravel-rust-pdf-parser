@@ -75,7 +75,7 @@ pub struct PdfObject {
     header: Header,
     content: Option<Vec<u8>>,
     kind: ObjectKind,
-    remaining_filters: Vec<String>,
+    remaining_filters: Option<(std::sync::Arc<[String]>, usize)>,
 }
 
 impl PdfObject {
@@ -100,7 +100,7 @@ impl PdfObject {
             header,
             content,
             kind,
-            remaining_filters: Vec::new(),
+            remaining_filters: None,
         }
     }
 
@@ -110,7 +110,7 @@ impl PdfObject {
         id: ObjectId,
         header: Header,
         content: Option<Vec<u8>>,
-        remaining_filters: Vec<String>,
+        remaining_filters: Option<(std::sync::Arc<[String]>, usize)>,
     ) -> Self {
         let kind = ObjectKind::from_header(&header);
         let content_array = !header.is_empty()
@@ -166,6 +166,8 @@ impl PdfObject {
     /// Returns any stream filters that were skipped (for example unimplemented image filters).
     #[must_use]
     pub fn remaining_filters(&self) -> &[String] {
-        &self.remaining_filters
+        self.remaining_filters
+            .as_ref()
+            .map_or(&[], |(filters, start)| &filters[*start..])
     }
 }

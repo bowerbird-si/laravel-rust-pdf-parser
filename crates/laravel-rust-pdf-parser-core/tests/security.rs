@@ -1006,3 +1006,59 @@ fn attribute_count() {
     ));
     assert!(extract_xmp_metadata(packet, &Config::new().with_max_xmp_nodes(3)).is_ok());
 }
+
+#[test]
+fn document_resource_limits() {
+    let xml = "<root><field>one</field></root>";
+    let packet = format!(
+        "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xml}\nendstream",
+        xml.len()
+    );
+    let pdf=build_classic_pdf(&[
+ (1,"<< /Type /Catalog /Pages 2 0 R >>".into()),
+ (2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+ (3,"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 << /Type /Font >> >> >> >>".into()),
+ (4,"<< /Type /Font >>".into()),(5,packet.clone()),(6,packet)],&[("Root","1 0 R")]);
+    Parser::with_config(
+        Config::new()
+            .with_max_fonts(2)
+            .with_max_total_xmp_nodes(4)
+            .with_max_xmp_nodes(2),
+    )
+    .parse_content(&pdf)
+    .unwrap();
+    for (expected, cfg) in [
+        (LimitKind::Fonts, Config::new().with_max_fonts(1)),
+        (
+            LimitKind::TotalXmpNodes,
+            Config::new().with_max_total_xmp_nodes(3),
+        ),
+        (LimitKind::XmpNodes, Config::new().with_max_xmp_nodes(1)),
+    ] {
+        assert!(
+            matches!(Parser::with_config(cfg).parse_content(&pdf),Err(PdfError::LimitExceeded{kind,..}) if kind==expected)
+        );
+    }
+}
+
+#[test]
+fn shared_stream_filters() {
+    let stream = "<< /Length 3 /Filter 6 0 R /DecodeParms [7 0 R null] >>\nstream\n41>\nendstream";
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Parent 2 0 R >>".into()),
+            (4, stream.into()),
+            (5, stream.into()),
+            (6, "[/ASCIIHexDecode /DCTDecode]".into()),
+            (7, "<< /Predictor 1 >>".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    let a = doc.get_object_by_id_str("4_0").unwrap();
+    let b = doc.get_object_by_id_str("5_0").unwrap();
+    assert_eq!(a.remaining_filters(), ["DCTDecode"]);
+    assert!(std::ptr::eq(a.remaining_filters(), b.remaining_filters()));
+}

@@ -104,7 +104,7 @@ pub struct Font {
     width_index: std::sync::OnceLock<WidthIndex>,
     widths: Arc<[f64]>,
 }
-type WidthIndex = (HashMap<String, u32>, Vec<(u32, u32, u32)>);
+pub(crate) type WidthIndex = (HashMap<String, u32>, Vec<(u32, u32, u32)>);
 
 impl Default for Font {
     fn default() -> Self {
@@ -459,7 +459,11 @@ impl Font {
         };
 
         // Invert translation table: UTF-8 string -> character code.
-        let (reverse, spans) = self.width_index.get_or_init(|| {
+        let index = match (&self.cmap, &self.custom_table) {
+            (Some(map), None) => &map.width_index,
+            _ => &self.width_index,
+        };
+        let (reverse, spans) = index.get_or_init(|| {
             let mut reverse: HashMap<String, u32> = HashMap::new();
             if let Some(ref custom) = self.custom_table {
                 for (&code, val) in custom {
