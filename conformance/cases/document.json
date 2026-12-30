@@ -2,6 +2,42 @@
     "group": "document",
     "cases": [
         {
+            "id": "form-spacing",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "form-spacing.pdf" }
+        },
+        {
+            "id": "form-empty",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "form-empty.pdf" }
+        },
+        {
+            "id": "line-move-no-leading",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "line-move-no-leading.pdf" }
+        },
+        {
+            "id": "line-move-leading",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "line-move-leading.pdf" }
+        },
+        {
+            "id": "line-move-first",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "line-move-first.pdf" }
+        },
+        {
+            "id": "rotated-45",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "rotated-45.pdf" }
+        },
+        {
             "id": "document-font-resource-typed",
             "ability": "document.get_text",
             "op": "document.get_text",

@@ -373,6 +373,12 @@ fn extract_commands(
     let mut output: Vec<String> = Vec::new();
 
     for (ci, cmd) in commands.iter().enumerate() {
+        if matches!(cmd.operator.as_str(), "T*" | "'" | "\"") {
+            td_x = 0.0;
+            if let Some((x, _)) = &mut prev_pos {
+                *x = 0.0;
+            }
+        }
         match cmd.operator.as_str() {
             "q" => cm_stack.push((cm, current_font.clone(), current_font_size)),
             "Q" => {
@@ -495,10 +501,13 @@ fn extract_commands(
             }
             "Do" => {
                 if let Some(RawOperand::Name(xobj_name)) = cmd.operands.first()
-                    && let Some(form_text) =
+                    && let Some(mut form_text) =
                         resolver.extract_form_xobject(xobj_name, positional, visited_xobjects)
                     && !form_text.is_empty()
                 {
+                    if positional {
+                        form_text.push(' ');
+                    }
                     output.push(form_text);
                 }
             }
@@ -740,9 +749,9 @@ fn emit_fragment(
             } else {
                 current_x - prev_x
             };
-            if dx >= (factor_x * 7.0).abs() && factor_x != 0.0 {
+            if dx >= (factor_x * 7.0).abs() {
                 sep = "\t";
-            } else if dx >= (factor_x * 2.0).abs() && factor_x != 0.0 {
+            } else if dx >= (factor_x * 2.0).abs() {
                 sep = " ";
             }
         }

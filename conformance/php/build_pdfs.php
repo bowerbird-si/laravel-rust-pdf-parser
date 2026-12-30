@@ -833,6 +833,33 @@ XML;
         ], ['Root' => '1 0 R']);
     }
 
+    $text = static fn(string $word): string => "BT /F1 12 Tf 100 700 Td ({$word}) Tj ET";
+    foreach ([
+        'form-spacing' => [$text('Before') . ' /X1 Do /X2 Do ' . $text('After'), [$text('Alpha'), $text('Beta ')]],
+        'form-empty' => [$text('Before') . ' /X1 Do ' . $text('After'), ['q Q']],
+        'line-move-no-leading' => ['BT /F1 12 Tf 1 0 0 1 100 700 Tm (one) Tj T* (two) Tj 5 0 Td T* (three) Tj ET', []],
+        'line-move-leading' => ["BT /F1 12 Tf 14 TL 100 700 Td (one) Tj T* (two) Tj (three) ' ET", []],
+        'line-move-first' => ['BT /F1 12 Tf 100 700 Td T* (one) Tj ET', []],
+        'rotated-45' => ['BT /F1 12 Tf .7071 .7071 -.7071 .7071 100 100 Tm (one) Tj 40 0 Td (two) Tj 0 0 Td (three) Tj -80 0 Td (four) Tj ET', []],
+    ] as $name => [$content, $forms]) {
+        $objects = [
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            4 => '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+            5 => pdfStream([], $content),
+        ];
+        $refs = '';
+        foreach ($forms as $index => $form) {
+            $refs .= sprintf(' /X%d %d 0 R', $index + 1, $index + 6);
+            $objects[$index + 6] = pdfStream([
+                'Type' => '/XObject', 'Subtype' => '/Form', 'BBox' => '[0 0 600 800]',
+                'Resources' => '<< /Font << /F1 4 0 R >> >>',
+            ], $form);
+        }
+        $objects[3] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> /XObject <<{$refs} >> >> >>";
+        $pdfs["{$name}.pdf"] = buildClassicPdf($objects, ['Root' => '1 0 R']);
+    }
+
     ksort($pdfs);
     return $pdfs;
 }

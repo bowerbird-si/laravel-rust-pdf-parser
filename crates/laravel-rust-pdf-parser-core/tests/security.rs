@@ -984,7 +984,7 @@ fn text_decoding_options() {
             "cbafed",
         ),
         ("/ReversedChars BMC BT (abc) Tj ET", "cba"),
-        ("/ReversedChars BMC BT (abc) Tj ET /X Do EMC", "cbafed"),
+        ("/ReversedChars BMC BT (abc) Tj ET /X Do EMC", "cba fed"),
     ] {
         let data=build_classic_pdf(&[
  (1,"<< /Type /Catalog /Pages 2 0 R >>".into()),(2,"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into()),
