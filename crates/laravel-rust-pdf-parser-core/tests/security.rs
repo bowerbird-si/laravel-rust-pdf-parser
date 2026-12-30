@@ -1124,3 +1124,43 @@ fn shared_compressed_content() {
         .unwrap();
     assert_eq!(doc.get_text(None).unwrap(), "sample\n\nsample");
 }
+
+#[test]
+fn hybrid_revisions() {
+    use std::fmt::Write as _;
+    for shared in [true, false] {
+        let base = build_classic_pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+                (3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into()),
+            ],
+            &[("Root", "1 0 R")],
+        );
+        let mut buf = String::from_utf8(base).unwrap();
+        let mut prev = buf.find("xref\n").unwrap();
+        let (mut offset, mut id) = (0, 0);
+        for rev in 0..3 {
+            if !shared || rev == 0 {
+                id = 5 + rev;
+                let content = buf.len();
+                write!(
+                    buf,
+                    "4 0 obj\n<< /Length 12 >>\nstream\nBT ({rev}) Tj ET\nendstream\nendobj\n    "
+                )
+                .unwrap();
+                offset = buf.len();
+                writeln!(buf,"{id} 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Index [4 1] /Filter /ASCIIHexDecode /Length 15 >>\nstream\n01{content:08x}0000>\nendstream\nendobj",id+1).unwrap();
+            }
+            let target = if shared { offset - rev - 1 } else { offset };
+            let next = buf.len();
+            writeln!(buf,"xref\n{id} 1\n{offset:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size {} /XRefStm {target} /Prev {prev} >>\nstartxref\n{next}\n%%EOF",id+1).unwrap();
+            prev = next;
+        }
+        let (want, n) = if shared { ("0", 1) } else { ("2", 3) };
+        let doc = Parser::with_config(Config::new().with_max_total_decoded_bytes(7 * n + 12))
+            .parse_content(buf.as_bytes())
+            .unwrap();
+        assert_eq!(doc.get_text(None).unwrap(), want);
+    }
+}

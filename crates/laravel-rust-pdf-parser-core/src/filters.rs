@@ -103,7 +103,14 @@ impl FilterHelper {
         decode_memory_limit: usize,
         params: Option<DecodeParams>,
     ) -> Result<Vec<u8>, PdfError> {
-        Self::counted_filter_with_params(filter, data, decode_memory_limit, params, &mut 0)
+        Self::counted_filter_with_params(
+            filter,
+            data,
+            decode_memory_limit,
+            params,
+            &mut 0,
+            &mut InputBudget::default(),
+        )
     }
     pub(crate) fn counted_filter_with_params(
         filter: &str,
@@ -111,6 +118,7 @@ impl FilterHelper {
         decode_memory_limit: usize,
         params: Option<DecodeParams>,
         attempted: &mut usize,
+        input: &mut InputBudget,
     ) -> Result<Vec<u8>, PdfError> {
         let normalized = normalize_filter_name(filter);
         let decoded = match normalized {
@@ -120,7 +128,7 @@ impl FilterHelper {
                 let early = params.map_or(1, |p| p.early_change);
                 counted_lzw(data, decode_memory_limit, early, attempted)?
             }
-            "FlateDecode" => counted_flate(data, decode_memory_limit, attempted)?,
+            "FlateDecode" => counted_flate(data, decode_memory_limit, attempted, input)?,
             "RunLengthDecode" => counted_run_length(data, decode_memory_limit, attempted)?,
             name if UNIMPLEMENTED_FILTERS.contains(&name) => {
                 return Err(PdfError::UnsupportedFilter(name.to_owned()));
@@ -194,9 +202,33 @@ fn read_bounded<R: Read>(
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterFlateDecode`.
 pub fn decode_flate(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
-    counted_flate(data, limit, &mut 0)
+    counted_flate(data, limit, &mut 0, &mut InputBudget::default())
 }
-pub(crate) fn counted_flate(data: &[u8], limit: usize, attempted: &mut usize) -> Result<Vec<u8>, PdfError> {
+#[derive(Default)]
+pub(crate) struct InputBudget {
+    used: usize,
+    limit: usize,
+}
+impl InputBudget {
+    pub(crate) fn new(file_size: usize) -> Self {
+        Self {
+            used: 0,
+            limit: file_size.saturating_add(16 << 20),
+        }
+    }
+    pub(crate) fn reserve(&mut self, len: usize) -> Result<(), PdfError> {
+        if self.limit == 0 {
+            return Ok(());
+        }
+        crate::budget::charge(&mut self.used, len, self.limit, LimitKind::TotalDecodedBytes)
+    }
+}
+fn counted_flate(
+    data: &[u8],
+    limit: usize,
+    attempted: &mut usize,
+    input: &mut InputBudget,
+) -> Result<Vec<u8>, PdfError> {
     // Strip leading/trailing whitespace only if standard decode fails on raw slice.
     if data.is_empty() {
         return Err(PdfError::FilterDecode {
@@ -225,6 +257,7 @@ pub(crate) fn counted_flate(data: &[u8], limit: usize, attempted: &mut usize) ->
         } else {
             2
         };
+        input.reserve(data.len() - start)?;
         match read_bounded(DeflateDecoder::new(&data[start..]), limit, attempted) {
             Ok(out) => return Ok(out),
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
@@ -238,6 +271,7 @@ pub(crate) fn counted_flate(data: &[u8], limit: usize, attempted: &mut usize) ->
     }
 
     // Attempt 3: raw DEFLATE directly from byte 0 (RFC 1951).
+    input.reserve(data.len())?;
     match read_bounded(DeflateDecoder::new(data), limit, attempted) {
         Ok(out) => Ok(out),
         Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => Err(PdfError::LimitExceeded {
@@ -836,4 +870,18 @@ fn reader_allowance() {
     let mut used = 0;
     assert!(read_bounded(&b"abc"[..], 5, &mut used).is_ok());
     assert!(read_bounded(&b"def"[..], 5, &mut used).is_err());
+}
+
+#[test]
+fn stream_input_accounting() {
+    let mut budget = InputBudget::new(12);
+    budget.reserve(7).unwrap();
+    budget.reserve((16 << 20) + 5).unwrap();
+    assert!(matches!(
+        budget.reserve(1),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::TotalDecodedBytes,
+            ..
+        })
+    ));
 }

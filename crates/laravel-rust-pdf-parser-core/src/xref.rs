@@ -42,6 +42,21 @@ enum XrefEntry {
     Compressed { obj_stm: u32, index: usize },
 }
 
+struct CachedStream {
+    bytes: Vec<u8>,
+    remaining: Option<(Arc<[String]>, usize)>,
+}
+
+struct Streams {
+    decoded: usize,
+    input: crate::filters::InputBudget,
+    xrefs: HashMap<usize, CachedStream>,
+}
+enum XrefSource {
+    Primary(usize),
+    Supplement(usize),
+}
+
 /// Parses raw PDF bytes into a trailer dictionary and ordered indirect objects.
 pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfError> {
     if input.is_empty() {
@@ -78,14 +93,13 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     };
 
     let mut count = lexer::ValueCounter::new(config.max_values());
-    let mut total_decoded_bytes: usize = 0;
-    let (trailer, xref_entries) = parse_xref_chain(
-        &data,
-        startxref_offset,
-        config,
-        &mut total_decoded_bytes,
-        &mut count,
-    )?;
+    let mut streams = Streams {
+        decoded: 0,
+        input: crate::filters::InputBudget::new(input.len()),
+        xrefs: HashMap::new(),
+    };
+    let (trailer, xref_entries) =
+        parse_xref_chain(&data, startxref_offset, config, &mut streams, &mut count)?;
 
     // Encryption gate (SPEC §3.1.4 & xref.encryption_detection).
     if trailer.has("Encrypt")
@@ -101,7 +115,14 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     for (&id, &entry) in &xref_entries {
         match entry {
             XrefEntry::Free => {}
-            XrefEntry::Uncompressed { offset } => uncompressed.push((id, offset)),
+            XrefEntry::Uncompressed { offset } => {
+                let mut start = offset;
+                if start < data.len() {
+                    skip_ws_and_comments(&data, &mut start);
+                    count.scan(start - offset)?;
+                }
+                uncompressed.push((id, start));
+            }
             XrefEntry::Compressed { obj_stm, index } => {
                 compressed_ids.insert(id, (obj_stm, index));
             }
@@ -118,6 +139,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 
     // Pass 1: parse headers and locate raw stream slices for all uncompressed objects.
     struct StagedObject<'a> {
+        offset: usize,
         id: ObjectId,
         header: Header,
         raw_element: Option<Element>,
@@ -155,6 +177,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         {
             let idx = staged.len();
             staged.push(StagedObject {
+                offset,
                 id,
                 header,
                 raw_element,
@@ -191,7 +214,9 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             && item.header.get("Subtype").as_name() == Some("Image");
 
         let (content, remaining_filters) = if let Some(raw_slice) = item.raw_stream {
-            if is_image && !config.retain_image_content() {
+            if let Some(cached) = streams.xrefs.remove(&item.offset) {
+                (Some(cached.bytes), cached.remaining)
+            } else if is_image && !config.retain_image_content() {
                 (None, None)
             } else {
                 let length = item.header.get("Length");
@@ -207,7 +232,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
                         &item.header,
                         &resolve_staged_element,
                         config,
-                        &mut total_decoded_bytes,
+                        &mut streams.decoded,
                     )
                     .map(Arc::<[String]>::from)
                 };
@@ -224,13 +249,8 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
                     None => params(),
                 };
 
-                let (decoded, remaining) = apply_filter_chain(
-                    trimmed_slice,
-                    &filters,
-                    &decode_parms,
-                    config,
-                    &mut total_decoded_bytes,
-                )?;
+                let (decoded, remaining) =
+                    apply_filter_chain(trimmed_slice, &filters, &decode_parms, config, &mut streams)?;
                 (
                     Some(decoded),
                     (remaining < filters.len()).then_some((filters, remaining)),
@@ -352,7 +372,7 @@ fn parse_xref_chain(
     data: &[u8],
     initial_offset: usize,
     config: &Config,
-    total_decoded_bytes: &mut usize,
+    streams: &mut Streams,
     values: &mut lexer::ValueCounter,
 ) -> Result<(Header, HashMap<ObjectId, XrefEntry>), PdfError> {
     let mut entries: HashMap<ObjectId, XrefEntry> = HashMap::new();
@@ -364,8 +384,15 @@ fn parse_xref_chain(
     let mut total_entries = 0usize;
 
     while let Some(offset) = next_offset {
-        if !visited_offsets.insert(offset) {
-            // Cyclic /Prev chain: stop cleanly.
+        if offset >= data.len() {
+            return Err(PdfError::InvalidXref(
+                "Unable to find xref (PDF corrupted?)".to_owned(),
+            ));
+        }
+        let mut pos = offset;
+        skip_ws_and_comments(data, &mut pos);
+        values.scan(pos - offset)?;
+        if !visited_offsets.insert(pos) {
             break;
         }
         sections += 1;
@@ -375,16 +402,6 @@ fn parse_xref_chain(
                 limit: config.max_xref_sections(),
             });
         }
-        if offset >= data.len() {
-            return Err(PdfError::InvalidXref(
-                "Unable to find xref (PDF corrupted?)".to_owned(),
-            ));
-        }
-
-        let mut pos = offset;
-        skip_ws_and_comments(data, &mut pos);
-        values.scan(pos - offset)?;
-
         let mut section = HashMap::new();
         let section_trailer = if data.get(pos..pos + 4) == Some(b"xref") {
             pos += 4;
@@ -392,11 +409,11 @@ fn parse_xref_chain(
         } else if parse_obj_header_prefix(data, pos).is_some() {
             parse_xref_stream_section(
                 data,
-                pos,
+                XrefSource::Primary(pos),
                 config,
                 &mut total_entries,
                 &mut section,
-                total_decoded_bytes,
+                streams,
                 values,
             )?
         } else {
@@ -408,21 +425,20 @@ fn parse_xref_chain(
         let prev = section_trailer.get("Prev").as_usize();
         // Hybrid-reference PDFs may also carry /XRefStm in a classic trailer.
         if let Some(xref_stm_off) = section_trailer.get("XRefStm").as_usize()
-            && visited_offsets.insert(xref_stm_off)
             && xref_stm_off < data.len()
         {
             let mut stm_pos = xref_stm_off;
             skip_ws_and_comments(data, &mut stm_pos);
             values.scan(stm_pos - xref_stm_off)?;
-            if parse_obj_header_prefix(data, stm_pos).is_some() {
+            if visited_offsets.insert(stm_pos) && parse_obj_header_prefix(data, stm_pos).is_some() {
                 let mut supplement = HashMap::new();
                 let _ = parse_xref_stream_section(
                     data,
-                    stm_pos,
+                    XrefSource::Supplement(stm_pos),
                     config,
                     &mut total_entries,
                     &mut supplement,
-                    total_decoded_bytes,
+                    streams,
                     values,
                 )?;
                 let active: HashSet<_> = section
@@ -549,13 +565,16 @@ fn parse_classic_xref_section(
 
 fn parse_xref_stream_section(
     data: &[u8],
-    offset: usize,
+    source: XrefSource,
     config: &Config,
     total_entries: &mut usize,
     entries: &mut HashMap<ObjectId, XrefEntry>,
-    total_decoded_bytes: &mut usize,
+    streams: &mut Streams,
     values: &mut lexer::ValueCounter,
 ) -> Result<Header, PdfError> {
+    let offset = match source {
+        XrefSource::Primary(n) | XrefSource::Supplement(n) => n,
+    };
     let parsed = parse_indirect_object_at(data, offset, config.max_nesting_depth(), values);
     values.check()?;
     let ParsedIndirect {
@@ -578,7 +597,7 @@ fn parse_xref_stream_section(
     let trimmed = slice_stream_by_length(raw_slice, length_hint);
 
     let no_resolve = |_: ObjectId| None;
-    let filters = extract_filter_names(&header, &no_resolve, config, total_decoded_bytes)?;
+    let filters = extract_filter_names(&header, &no_resolve, config, &mut streams.decoded)?;
     let parms = extract_decode_parms(&header, &no_resolve, &mut HashMap::new());
 
     // XRef streams must decode strictly (corrupt predictor or stream is an XRef error).
@@ -586,7 +605,25 @@ fn parse_xref_stream_section(
     strict_cfg = strict_cfg
         .with_ignore_filter_decoding_errors(false)
         .with_ignore_missing_filter_decoders(false);
-    let (decoded, _) = apply_filter_chain(trimmed, &filters, &parms, &strict_cfg, total_decoded_bytes)?;
+    let decoded = match apply_filter_chain(trimmed, &filters, &parms, &strict_cfg, streams) {
+        Ok((bytes, _)) => bytes,
+        Err(PdfError::FilterDecode { filter, .. })
+            if matches!(source, XrefSource::Supplement(_))
+                && config.ignore_filter_decoding_errors()
+                && filter == "FlateDecode" =>
+        {
+            // The classic table remains authoritative if the supplemental data cannot be inflated.
+            streams.xrefs.insert(
+                offset,
+                CachedStream {
+                    bytes: trimmed.to_vec(),
+                    remaining: Some((filters.into(), 0)),
+                },
+            );
+            return Ok(header);
+        }
+        Err(e) => return Err(e),
+    };
 
     // Parse `/W [w0 w1 w2]`.
     let w_arr = header
@@ -686,6 +723,13 @@ fn parse_xref_stream_section(
         }
     }
 
+    streams.xrefs.insert(
+        offset,
+        CachedStream {
+            bytes: decoded,
+            remaining: None,
+        },
+    );
     Ok(header)
 }
 
@@ -915,8 +959,9 @@ fn apply_filter_chain(
     filters: &[String],
     parms: &[Option<DecodeParams>],
     config: &Config,
-    total_decoded_bytes: &mut usize,
+    streams: &mut Streams,
 ) -> Result<(Vec<u8>, usize), PdfError> {
+    let total_decoded_bytes = &mut streams.decoded;
     if filters.len() > 64 || parms.len() > 64 {
         return Err(PdfError::LimitExceeded {
             kind: LimitKind::Filters,
@@ -937,6 +982,7 @@ fn apply_filter_chain(
         return Ok((raw.to_vec(), 0));
     }
 
+    streams.input.reserve(raw.len())?;
     let mut current = raw.to_vec();
     let mut remaining = filters.len();
 
@@ -953,8 +999,14 @@ fn apply_filter_chain(
         let param = parms.get(idx).copied().flatten();
 
         let mut attempted = 0;
-        let result =
-            FilterHelper::counted_filter_with_params(filter, &current, single_limit, param, &mut attempted);
+        let result = FilterHelper::counted_filter_with_params(
+            filter,
+            &current,
+            single_limit,
+            param,
+            &mut attempted,
+            &mut streams.input,
+        );
         *total_decoded_bytes = total_decoded_bytes.saturating_add(attempted);
         if *total_decoded_bytes > config.max_total_decoded_bytes() {
             return Err(PdfError::LimitExceeded {
