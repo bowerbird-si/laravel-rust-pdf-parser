@@ -392,12 +392,12 @@ pub fn parse_array_element(input: &[u8], max_nesting_depth: usize) -> Option<(El
 ///
 /// PHP equivalent: `ElementStruct::parse` / `Header::parse`.
 pub fn parse_header(input: &[u8], max_nesting_depth: usize) -> Result<(Header, usize), PdfError> {
-    header_counted(input, max_nesting_depth, &mut 0)
+    header_counted(input, max_nesting_depth, &mut ValueCounter::new(2_000_000))
 }
 pub(crate) fn header_counted(
     input: &[u8],
     max_nesting_depth: usize,
-    count: &mut usize,
+    count: &mut ValueCounter,
 ) -> Result<(Header, usize), PdfError> {
     let mut pos = 0;
     skip_ws_and_comments(input, &mut pos);
@@ -438,14 +438,36 @@ pub fn parse_element_at(
     start_pos: usize,
     max_nesting_depth: usize,
 ) -> Option<(Element, usize)> {
-    element_counted(input, start_pos, max_nesting_depth, &mut 0)
+    element_counted(
+        input,
+        start_pos,
+        max_nesting_depth,
+        &mut ValueCounter::new(2_000_000),
+    )
 }
-pub(crate) const OBJECT_LIMIT: usize = 2_000_000;
+pub(crate) struct ValueCounter {
+    used: usize,
+    limit: usize,
+}
+impl ValueCounter {
+    pub fn new(limit: usize) -> Self {
+        Self { used: 0, limit }
+    }
+    pub fn check(&self) -> Result<(), crate::PdfError> {
+        if self.used > self.limit {
+            return Err(crate::PdfError::LimitExceeded {
+                kind: crate::LimitKind::Values,
+                limit: self.limit,
+            });
+        }
+        Ok(())
+    }
+}
 pub(crate) fn element_counted(
     input: &[u8],
     start_pos: usize,
     max_nesting_depth: usize,
-    count: &mut usize,
+    count: &mut ValueCounter,
 ) -> Option<(Element, usize)> {
     enum Frame {
         Array(Vec<Element>),
@@ -496,8 +518,8 @@ pub(crate) fn element_counted(
             continue;
         }
 
-        *count += 1;
-        if *count > OBJECT_LIMIT {
+        count.used += 1;
+        if count.used > count.limit {
             return None;
         }
         if pos >= input.len() {

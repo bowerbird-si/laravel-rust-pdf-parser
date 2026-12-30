@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::content::{
-    ContentCommand, ContentResolver, TextMatrixEntry, extract_data_tm, extract_raw_commands,
+    ContentCommand, ContentResolver, TextMatrixEntry, extract_configured_commands, extract_data_tm,
     extract_text_fragments, filter_text_commands,
 };
 use crate::document::Document;
@@ -162,7 +162,7 @@ impl<'doc> Page<'doc> {
         let mut visited = HashSet::new();
         visited.insert(self.id);
         visited.insert(xobj.id());
-        let work = crate::budget::Extraction::default();
+        let work = crate::budget::Extraction::new(self.doc.config());
         let text = self.extract_form_object_text(xobj, true, &mut visited, 1, &work);
         work.check()?;
         Ok(format!("{text} "))
@@ -175,7 +175,7 @@ impl<'doc> Page<'doc> {
         let Some(stream) = self.resolve_contents() else {
             return Ok(Vec::new());
         };
-        extract_raw_commands(&stream)
+        extract_configured_commands(&stream, self.doc.config())
     }
 
     /// Extracts font-decoded content-stream commands for this page.
@@ -199,7 +199,7 @@ impl<'doc> Page<'doc> {
     ///
     /// PHP equivalent: `Page::getText(?Page $page = null)`.
     pub fn get_text(&self) -> Result<String, crate::PdfError> {
-        let work = crate::budget::Extraction::default();
+        let work = crate::budget::Extraction::new(self.doc.config());
         let text = self.text_counted(&work);
         work.check()?;
         Ok(text)
@@ -227,7 +227,7 @@ impl<'doc> Page<'doc> {
     ///
     /// PHP equivalent: `Page::getTextArray(?Page $page = null)`.
     pub fn get_text_array(&self) -> Result<Vec<String>, crate::PdfError> {
-        let work = &crate::budget::Extraction::default();
+        let work = &crate::budget::Extraction::new(self.doc.config());
         let Some(stream) = self.resolve_contents() else {
             return Ok(Vec::new());
         };
@@ -250,7 +250,7 @@ impl<'doc> Page<'doc> {
     ///
     /// PHP equivalent: `Page::getDataTm(?array $dataCommands = null)`.
     pub fn get_data_tm(&self) -> Result<Vec<TextMatrixEntry>, crate::PdfError> {
-        let work = &crate::budget::Extraction::default();
+        let work = &crate::budget::Extraction::new(self.doc.config());
         let result = self.positions(work);
         work.check()?;
         Ok(result)
@@ -314,7 +314,11 @@ impl<'doc> Page<'doc> {
         let mut visits = 0;
         let mut pending = vec![self.id];
         while let Some(h) = pending.pop() {
-            for &id in &self.doc.resources(h, false).forms {
+            let set = self.doc.resources(h, false);
+            if set.forms.is_empty() || !work.checked.insert(std::sync::Arc::as_ptr(&set).addr()) {
+                continue;
+            }
+            for &id in &set.forms {
                 if !work.seen.insert(id) {
                     continue;
                 }
@@ -537,6 +541,9 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
             return None;
         }
         if self.depth >= self.page.doc.config().max_indirection_depth().min(64) || !visited.insert(obj.id()) {
+            return None;
+        }
+        if !crate::budget::Extraction::add(&self.work.forms, 1, 100_000) {
             return None;
         }
         let text = self

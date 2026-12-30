@@ -849,3 +849,61 @@ fn browser_print() {
     assert_eq!(doc.get_pages().unwrap().len(), 500);
     assert!(!doc.get_text(None).unwrap().is_empty());
 }
+
+#[test]
+fn ordered_ranges() {
+    let map = ToUnicodeCMap::parse(
+        b"3 beginbfrange\n<01> <05> <0041>\n<03> <04> <0058>\n<03> <03> <005a>\nendbfrange",
+        &Config::new(),
+    )
+    .unwrap();
+    for (code, want) in (0u32..).zip([None, Some("A"), Some("B"), Some("Z"), Some("Y"), Some("E"), None]) {
+        assert_eq!(map.lookup(code).as_deref(), want);
+    }
+}
+#[test]
+fn document_text_options() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Resources << /XObject 6 0 R >> /Contents 4 0 R >>".into(),
+            ),
+            (4, "<< /Length 11 >>\nstream\n/X Do /Y Do\nendstream".into()),
+            (
+                5,
+                "<< /Type /XObject /Subtype /Form /Length 12 >>\nstream\nBT (A) Tj ET\nendstream".into(),
+            ),
+            (6, "<< /X 5 0 R /Y 5 0 R >>".into()),
+        ],
+        &[("Root", "1 0 R"), ("Encrypt", "null")],
+    );
+    assert!(matches!(
+        Parser::with_config(Config::new().with_max_values(1)).parse_content(&pdf),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::Values,
+            ..
+        })
+    ));
+    for cfg in [
+        Config::new().with_max_total_tokens(8),
+        Config::new().with_max_page_tokens(7),
+    ] {
+        let doc = Parser::with_config(cfg).parse_content(&pdf).unwrap();
+        assert!(matches!(
+            doc.get_text(None),
+            Err(PdfError::LimitExceeded {
+                kind: LimitKind::Values,
+                ..
+            })
+        ));
+    }
+    let doc = Parser::with_config(Config::new().with_max_total_tokens(16))
+        .parse_content(&pdf)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(doc.get_text(None).unwrap(), "A\n\nA");
+    }
+}

@@ -75,12 +75,21 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         ));
     };
 
+    let mut count = lexer::ValueCounter::new(config.max_values());
     let mut total_decoded_bytes: usize = 0;
-    let (trailer, xref_entries) =
-        parse_xref_chain(&data, startxref_offset, config, &mut total_decoded_bytes)?;
+    let (trailer, xref_entries) = parse_xref_chain(
+        &data,
+        startxref_offset,
+        config,
+        &mut total_decoded_bytes,
+        &mut count,
+    )?;
 
     // Encryption gate (SPEC §3.1.4 & xref.encryption_detection).
-    if trailer.has("Encrypt") && !config.ignore_encryption() {
+    if trailer.has("Encrypt")
+        && !matches!(trailer.get("Encrypt"), Element::Null)
+        && !config.ignore_encryption()
+    {
         return Err(PdfError::EncryptedPdf);
     }
 
@@ -119,7 +128,8 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     let mut offsets: Vec<_> = uncompressed.iter().map(|&(_, pos)| pos).collect();
     offsets.sort_unstable();
     offsets.dedup();
-    let mut work = crate::budget::WorkBudget::default();
+    let work = crate::budget::WorkBudget::default();
+
     let mut parsed_offsets = HashSet::new();
     for (id, offset) in uncompressed {
         if !parsed_offsets.insert(offset) {
@@ -138,7 +148,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             header,
             raw_element,
             raw_stream,
-        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth(), &mut work.values)
+        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth(), &mut count)
         {
             let idx = staged.len();
             staged.push(StagedObject {
@@ -149,6 +159,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             });
             staged_index.insert(id, idx);
         }
+        count.check()?;
     }
 
     // Helper to resolve an indirect Element reference (e.g. /Length or /Filter) safely.
@@ -245,7 +256,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     // Pass 3: expand `/Type /ObjStm` compressed object streams (ISO 32000-1 §7.5.7).
     for (stm_id, stm_header, stm_bytes) in obj_stms {
         expand_obj_stm(
-            &mut work.values,
+            &mut count,
             stm_id,
             &stm_header,
             &stm_bytes,
@@ -256,12 +267,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         )?;
     }
 
-    if work.values > lexer::OBJECT_LIMIT {
-        return Err(PdfError::LimitExceeded {
-            kind: LimitKind::Values,
-            limit: lexer::OBJECT_LIMIT,
-        });
-    }
+    count.check()?;
     if object_map.is_empty() {
         return Err(PdfError::EmptyObjectList);
     }
@@ -338,6 +344,7 @@ fn parse_xref_chain(
     initial_offset: usize,
     config: &Config,
     total_decoded_bytes: &mut usize,
+    values: &mut lexer::ValueCounter,
 ) -> Result<(Header, HashMap<ObjectId, XrefEntry>), PdfError> {
     let mut entries: HashMap<ObjectId, XrefEntry> = HashMap::new();
     let mut outer_trailer: Option<Header> = None;
@@ -371,7 +378,7 @@ fn parse_xref_chain(
         let mut section = HashMap::new();
         let section_trailer = if data.get(pos..pos + 4) == Some(b"xref") {
             pos += 4;
-            parse_classic_xref_section(data, pos, config, &mut total_entries, &mut section)?
+            parse_classic_xref_section(data, pos, config, &mut total_entries, &mut section, values)?
         } else if parse_obj_header_prefix(data, pos).is_some() {
             parse_xref_stream_section(
                 data,
@@ -380,6 +387,7 @@ fn parse_xref_chain(
                 &mut total_entries,
                 &mut section,
                 total_decoded_bytes,
+                values,
             )?
         } else {
             return Err(PdfError::InvalidXref(
@@ -404,6 +412,7 @@ fn parse_xref_chain(
                     &mut total_entries,
                     &mut supplement,
                     total_decoded_bytes,
+                    values,
                 )?;
                 let active: HashSet<_> = section
                     .iter()
@@ -454,6 +463,7 @@ fn parse_classic_xref_section(
     config: &Config,
     total_entries: &mut usize,
     entries: &mut HashMap<ObjectId, XrefEntry>,
+    values: &mut lexer::ValueCounter,
 ) -> Result<Header, PdfError> {
     loop {
         skip_ws_and_comments(data, &mut pos);
@@ -518,8 +528,9 @@ fn parse_classic_xref_section(
     }
 
     skip_ws_and_comments(data, &mut pos);
-    let (trailer, _) = lexer::parse_header(&data[pos..], config.max_nesting_depth())
-        .map_err(|_| PdfError::MissingTrailer)?;
+    let parsed = lexer::header_counted(&data[pos..], config.max_nesting_depth(), values);
+    values.check()?;
+    let (trailer, _) = parsed.map_err(|_| PdfError::MissingTrailer)?;
     Ok(trailer)
 }
 
@@ -530,11 +541,13 @@ fn parse_xref_stream_section(
     total_entries: &mut usize,
     entries: &mut HashMap<ObjectId, XrefEntry>,
     total_decoded_bytes: &mut usize,
+    values: &mut lexer::ValueCounter,
 ) -> Result<Header, PdfError> {
+    let parsed = parse_indirect_object_at(data, offset, config.max_nesting_depth(), values);
+    values.check()?;
     let ParsedIndirect {
         header, raw_stream, ..
-    } = parse_indirect_object_at(data, offset, config.max_nesting_depth(), &mut 0)
-        .ok_or_else(|| PdfError::InvalidXref("Malformed cross-reference stream object".to_owned()))?;
+    } = parsed.ok_or_else(|| PdfError::InvalidXref("Malformed cross-reference stream object".to_owned()))?;
 
     if header.get("Type").as_name() != Some("XRef") {
         return Err(PdfError::InvalidXref(
@@ -695,7 +708,7 @@ fn parse_indirect_object_at<'a>(
     data: &'a [u8],
     offset: usize,
     max_nesting_depth: usize,
-    count: &mut usize,
+    count: &mut lexer::ValueCounter,
 ) -> Option<ParsedIndirect<'a>> {
     let (_, _, mut pos) = parse_obj_header_prefix(data, offset)?;
     skip_ws_and_comments(data, &mut pos);
@@ -961,7 +974,7 @@ fn effective_stream_limit(config: &Config, total_decoded_bytes: usize) -> Result
 
 #[allow(clippy::too_many_arguments)]
 fn expand_obj_stm(
-    count: &mut usize,
+    count: &mut lexer::ValueCounter,
     stm_id: ObjectId,
     header: &Header,
     bytes: &[u8],
@@ -1009,7 +1022,15 @@ fn expand_obj_stm(
     // Sort by relative offset so slices are well-ordered.
     entries.sort_by_key(|&(_, off, _)| off);
 
-    for (idx, &(obj_num, rel_offset, _order)) in entries.iter().enumerate() {
+    let exact: HashSet<_> = entries
+        .iter()
+        .filter_map(|&(num, _, order)| {
+            let id = ObjectId::new(num, 0);
+            (compressed_ids.get(&id) == Some(&(stm_id.num, order))).then_some(id)
+        })
+        .collect();
+    for (idx, &(obj_num, rel_offset, order)) in entries.iter().enumerate() {
+        count.check()?;
         let Some(abs_start) = first.checked_add(rel_offset) else {
             continue;
         };
@@ -1030,7 +1051,9 @@ fn expand_obj_stm(
         if object_map.contains_key(&id) {
             continue;
         }
-        if compressed_ids.get(&id).map(|p| p.0) != Some(stm_id.num) {
+        if compressed_ids.get(&id).map(|p| p.0) != Some(stm_id.num)
+            || (exact.contains(&id) && compressed_ids[&id].1 != order)
+        {
             continue;
         }
 
@@ -1117,7 +1140,7 @@ fn object_stream_order() {
     let owners = HashMap::from([(ObjectId::new(5, 0), (1, 0)), (ObjectId::new(6, 0), (1, 1))]);
     assert!(
         expand_obj_stm(
-            &mut 0,
+            &mut lexer::ValueCounter::new(2_000_000),
             ObjectId::new(1, 0),
             &header,
             b"5 0 6 0 << /A 1 >>",
@@ -1129,4 +1152,27 @@ fn object_stream_order() {
         .is_ok()
     );
     assert_eq!(order, vec![ObjectId::new(6, 0)]);
+}
+
+#[test]
+fn object_stream_index() {
+    let mut header = Header::new();
+    header.set("N", Element::Numeric(2.0));
+    header.set("First", Element::Numeric(9.0));
+    let mut objects = HashMap::new();
+    let id = ObjectId::new(5, 0);
+    assert!(
+        expand_obj_stm(
+            &mut lexer::ValueCounter::new(100),
+            ObjectId::new(1, 0),
+            &header,
+            b"5 0 5 11 << /A 1 >> << /A 2 >>",
+            &HashMap::from([(id, (1, 1))]),
+            &Config::new(),
+            &mut objects,
+            &mut Vec::new()
+        )
+        .is_ok()
+    );
+    assert_eq!(objects[&id].header.get("A"), &Element::Numeric(2.0));
 }

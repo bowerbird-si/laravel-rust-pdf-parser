@@ -137,7 +137,7 @@ fn font_decode_text_and_decode_content_and_set_table() {
     assert_eq!(font.translate_char(b"A", true), "Alpha");
     assert_eq!(font.translate_char(b"Z", true), "?");
     assert_eq!(font.translate_char(b"Z", false), "Z");
-    assert_eq!(font.decode_content(b"AB"), "AlphaBeta");
+    assert_eq!(font.decode_content(b"AB").unwrap(), "AlphaBeta");
 
     let ops = vec![
         TextOperand::LiteralString(b"A".to_vec()),
@@ -146,7 +146,7 @@ fn font_decode_text_and_decode_content_and_set_table() {
         TextOperand::Spacing(-100.0),
         TextOperand::HexString(b"41".to_vec()),
     ];
-    assert_eq!(font.decode_text(&ops, 4.0, -50), "AlphaBeta Alpha");
+    assert_eq!(font.decode_text(&ops, 4.0, -50).unwrap(), "AlphaBeta Alpha");
 }
 
 #[test]
@@ -319,4 +319,18 @@ fn page_fpdf_xobject_page_helper_extracts_form_xobject_as_page() {
     // Non-Form XObject (Image) and missing names return None.
     assert!(page.fpdf_xobject_page("Im1").is_none());
     assert!(page.fpdf_xobject_page("NoSuchXObj").is_none());
+}
+
+#[test]
+fn font_results() {
+    let mut font = Font::empty();
+    font.set_table(HashMap::from([(65, "X".repeat((16 << 20) + 1))]));
+    assert!(matches!(
+        font.decode_content(b"A"),
+        Err(PdfError::LimitExceeded { .. })
+    ));
+    assert!(matches!(
+        font.decode_text(&[TextOperand::LiteralString(vec![65])], 4.0, -50),
+        Err(PdfError::LimitExceeded { .. })
+    ));
 }

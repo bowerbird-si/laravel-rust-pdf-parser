@@ -36,6 +36,12 @@ pub struct PdfParserConfig {
     pub max_total_decoded_bytes: usize,
     /// Maximum raw PDF input size in bytes (default 128 MiB).
     pub max_input_bytes: usize,
+    /// Maximum number of parsed object values.
+    pub max_values: usize,
+    /// Maximum number of content tokens per page.
+    pub max_page_tokens: usize,
+    /// Maximum number of content tokens per document text call.
+    pub max_total_tokens: usize,
     /// Maximum number of pages collected in a document.
     pub max_pages: usize,
     /// Maximum nested array/dictionary depth (`5000`).
@@ -59,6 +65,9 @@ impl Default for PdfParserConfig {
             decode_memory_limit: DEFAULT_DECODE_MEMORY_LIMIT,
             max_total_decoded_bytes: DEFAULT_MAX_TOTAL_DECODED_BYTES,
             max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
+            max_values: Config::default().max_values(),
+            max_page_tokens: Config::default().max_page_tokens(),
+            max_total_tokens: Config::default().max_total_tokens(),
             max_pages: DEFAULT_MAX_PAGES,
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
             data_tm_font_info: false,
@@ -80,6 +89,9 @@ impl PdfParserConfig {
             .with_decode_memory_limit(self.decode_memory_limit)
             .with_max_total_decoded_bytes(self.max_total_decoded_bytes)
             .with_max_input_bytes(self.max_input_bytes)
+            .with_max_values(self.max_values)
+            .with_max_page_tokens(self.max_page_tokens)
+            .with_max_total_tokens(self.max_total_tokens)
             .with_max_pages(self.max_pages)
             .with_max_nesting_depth(self.max_nesting_depth)
             .with_data_tm_font_info(self.data_tm_font_info)
@@ -122,6 +134,15 @@ impl ServiceProvider for PdfParserServiceProvider {
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_INPUT_BYTES") {
             section.max_input_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_VALUES") {
+            section.max_values = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_PAGE_TOKENS") {
+            section.max_page_tokens = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_TOTAL_TOKENS") {
+            section.max_total_tokens = v;
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_PAGES") {
             section.max_pages = v;

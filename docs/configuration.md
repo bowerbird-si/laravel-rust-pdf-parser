@@ -17,6 +17,9 @@ Build a `Config` with chained `with_*` methods and pass it to `Parser::with_conf
 | `with_retain_image_content(bool)` | `PDF_PARSER_RETAIN_IMAGE_CONTENT` | `true` | When `false`, skips decoding and storing `/Type /XObject /Subtype /Image` stream bytes. |
 | `with_decode_memory_limit(usize)` | `PDF_PARSER_DECODE_MEMORY_LIMIT` | `33_554_432` (32 MiB) | Maximum decompressed bytes per stream. |
 | `with_max_total_decoded_bytes(usize)` | `PDF_PARSER_MAX_TOTAL_DECODED_BYTES` | `134_217_728` (128 MiB) | Cumulative decoded byte cap across all streams in one document. |
+| `with_max_values(usize)` | `PDF_PARSER_MAX_VALUES` | `2_000_000` | Maximum parsed object values. |
+| `with_max_page_tokens(usize)` | `PDF_PARSER_MAX_PAGE_TOKENS` | `1_000_000` | Maximum content tokens per page. |
+| `with_max_total_tokens(usize)` | `PDF_PARSER_MAX_TOTAL_TOKENS` | `32_000_000` | Maximum content tokens per document text call. |
 | `with_max_pages(usize)` | `PDF_PARSER_MAX_PAGES` | `100_000` | Maximum page count, including repeated page references. |
 | `with_max_input_bytes(usize)` | `PDF_PARSER_MAX_INPUT_BYTES` | `134_217_728` (128 MiB) | Maximum raw PDF input slice size. |
 | `with_max_nesting_depth(usize)` | `PDF_PARSER_MAX_NESTING_DEPTH` | `5000` | Maximum nesting depth for arrays `[...]` and dictionaries `<< ... >>`; deeper containers are skipped cleanly. |

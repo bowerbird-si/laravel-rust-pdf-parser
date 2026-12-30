@@ -95,13 +95,22 @@ pub fn is_binary_content_stream(stream: &[u8]) -> bool {
 ///
 /// PHP equivalent: `Page::extractRawData()`.
 pub fn extract_raw_commands(stream: &[u8]) -> Result<Vec<ContentCommand>, crate::PdfError> {
-    let work = Extraction::default();
-    let cmds = tokenize(stream, &work);
+    extract_configured_commands(stream, &Config::default())
+}
+pub(crate) fn extract_configured_commands(
+    stream: &[u8],
+    cfg: &Config,
+) -> Result<Vec<ContentCommand>, crate::PdfError> {
+    let work = Extraction::new(cfg);
+    let cmds = tokenize(stream, &work, true);
     work.check()?;
     Ok(cmds)
 }
-fn tokenize(stream: &[u8], work: &Extraction) -> Vec<ContentCommand> {
-    if stream.is_empty() || is_binary_content_stream(stream) {
+fn tokenize(stream: &[u8], work: &Extraction, keep_all: bool) -> Vec<ContentCommand> {
+    if !Extraction::add(&work.scanned, stream.len(), 256 << 20)
+        || stream.is_empty()
+        || is_binary_content_stream(stream)
+    {
         return Vec::new();
     }
 
@@ -109,16 +118,34 @@ fn tokenize(stream: &[u8], work: &Extraction) -> Vec<ContentCommand> {
     let mut operands: Vec<RawOperand> = Vec::new();
     let mut pos = 0usize;
 
+    let mut pending = 0;
+    let mut in_text = false;
     while pos < stream.len() {
-        if !Extraction::add(&work.tokens, 1, 1_000_000) {
-            return Vec::new();
-        }
         skip_content_ws_and_comments(stream, &mut pos);
         if pos >= stream.len() {
             break;
         }
 
         let b = stream[pos];
+        // Hold at most one path segment's coordinates until its operator is known.
+        if !keep_all && !in_text && pending < 6 && matches!(b, b'+' | b'-' | b'.' | b'0'..=b'9') {
+            pending += 1
+        } else {
+            if !keep_all && !in_text && pending == operands.len() && is_path_segment(&stream[pos..], pending)
+            {
+                operands.clear();
+                pos += if b == b'r' { 2 } else { 1 };
+                pending = 0;
+                if !Extraction::add(&work.tokens, 1, work.limit()) {
+                    return Vec::new();
+                }
+                continue;
+            }
+            if !Extraction::add(&work.tokens, 1 + pending, work.limit()) {
+                return Vec::new();
+            }
+            pending = 0;
+        }
         match b {
             b'(' => {
                 if let Some((inner, next_pos)) = scan_literal_string(stream, pos) {
@@ -183,19 +210,23 @@ fn tokenize(stream: &[u8], work: &Extraction) -> Vec<ContentCommand> {
                     continue;
                 }
                 let tok = &stream[start..pos];
-
-                if tok == b"BI" && !Extraction::add(&work.lookahead, (stream.len() - pos).min(4096), 32 << 20)
-                {
-                    return Vec::new();
-                }
-                if tok == b"BI"
-                    && let Some(after_ei) = try_skip_inline_image(stream, pos)
-                {
-                    operands.clear();
-                    pos = after_ei;
-                    continue;
+                if tok == b"BT" {
+                    in_text = true
+                } else if tok == b"ET" {
+                    in_text = false
                 }
 
+                if tok == b"BI" {
+                    let (end, read) = try_skip_inline_image(stream, pos);
+                    if !Extraction::add(&work.lookahead, read, 32 << 20) {
+                        return Vec::new();
+                    }
+                    if let Some(after_ei) = end {
+                        operands.clear();
+                        pos = after_ei;
+                        continue;
+                    }
+                }
                 if tok == b"true" || tok == b"false" || tok == b"null" {
                     operands.push(RawOperand::Other(String::from_utf8_lossy(tok).into_owned()));
                     continue;
@@ -213,7 +244,23 @@ fn tokenize(stream: &[u8], work: &Extraction) -> Vec<ContentCommand> {
         }
     }
 
+    Extraction::add(&work.tokens, pending, work.limit());
     commands
+}
+fn is_path_segment(data: &[u8], n: usize) -> bool {
+    let end = if data.starts_with(b"re") { 2 } else { 1 };
+    if data
+        .get(end)
+        .is_some_and(|&b| !is_pdf_whitespace(b) && !is_pdf_delimiter(b))
+    {
+        return false;
+    }
+    match &data[..end] {
+        b"m" | b"l" => n == 2,
+        b"v" | b"y" | b"re" => n == 4,
+        b"c" => n == 6,
+        _ => false,
+    }
 }
 
 /// Filters content-stream commands to text blocks (`BT ... ET`) plus text-relevant graphics,
@@ -286,7 +333,7 @@ pub(crate) fn extract_text_fragments(
     positional: bool,
     visited_xobjects: &mut HashSet<ObjectId>,
 ) -> Vec<String> {
-    let raw = tokenize(stream, resolver.work());
+    let raw = tokenize(stream, resolver.work(), false);
     let commands = filter_text_commands(&raw);
     extract_commands(&commands, config, resolver, positional, visited_xobjects, None)
 }
@@ -387,7 +434,7 @@ fn extract_commands(
             }
             "BDC" => {
                 if let Some(actual_raw) = extract_actual_text_from_bdc(&cmd.operands) {
-                    let decoded = decode_actual_text(&actual_raw, &current_font);
+                    let decoded = decode_actual_text(&actual_raw, &current_font, resolver.work());
                     if !decoded.is_empty() {
                         actual.push(mc_stack.len());
                         mc_stack.push(McFrame::ActualText {
@@ -552,7 +599,7 @@ pub(crate) fn extract_data_tm(
     config: &Config,
     resolver: &dyn ContentResolver,
 ) -> Vec<TextMatrixEntry> {
-    let raw = tokenize(stream, resolver.work());
+    let raw = tokenize(stream, resolver.work(), false);
     let commands = filter_text_commands(&raw);
     let mut visited = HashSet::new();
     let mut positions = std::collections::HashMap::new();
@@ -865,7 +912,7 @@ fn extract_actual_text_from_bdc(operands: &[RawOperand]) -> Option<Vec<TextOpera
     None
 }
 
-fn decode_actual_text(ops: &[TextOperand], font: &Font) -> String {
+fn decode_actual_text(ops: &[TextOperand], font: &Font, work: &Extraction) -> String {
     let mut out = String::new();
     for op in ops {
         match op {
@@ -875,7 +922,7 @@ fn decode_actual_text(ops: &[TextOperand], font: &Font) -> String {
                 if let Ok(s) = std::str::from_utf8(&bytes) {
                     out.push_str(s);
                 } else {
-                    out.push_str(&font.decode_content(&bytes));
+                    out.push_str(&font.content_counted(&bytes, work));
                 }
             }
             TextOperand::HexString(raw) => {
@@ -884,7 +931,7 @@ fn decode_actual_text(ops: &[TextOperand], font: &Font) -> String {
                 if let Ok(s) = std::str::from_utf8(&bytes) {
                     out.push_str(s);
                 } else {
-                    out.push_str(&font.decode_content(&bytes));
+                    out.push_str(&font.content_counted(&bytes, work));
                 }
             }
             TextOperand::Spacing(_) => {}
@@ -960,7 +1007,7 @@ fn array_counted(stream: &[u8], start: usize, work: &Extraction) -> (Vec<RawOper
     let mut depth = 1usize;
 
     while pos < stream.len() && depth > 0 {
-        if !Extraction::add(&work.tokens, 1, 1_000_000) {
+        if !Extraction::add(&work.tokens, 1, work.limit()) {
             return (vec![], stream.len());
         }
         skip_content_ws_and_comments(stream, &mut pos);
@@ -1062,9 +1109,11 @@ fn skip_dict_literal(stream: &[u8], start: usize) -> usize {
 
 /// Attempts to skip an inline image `BI <image dict> ID <binary data> EI` starting right after
 /// `BI`. Returns `Some(pos_after_ei)` if a valid inline image with width & height keys is found.
-fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
+fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> (Option<usize>, usize) {
     let mut pos = after_bi;
     let header_end = stream.len().min(after_bi.saturating_add(4096));
+    let full = stream;
+    let stream = &full[..header_end];
     let mut has_width = false;
     let mut has_height = false;
     let mut id_end = None;
@@ -1072,7 +1121,7 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
     while pos < header_end {
         skip_content_ws_and_comments(&stream[..header_end], &mut pos);
         if pos >= header_end {
-            return None;
+            return (None, pos - after_bi);
         }
         if stream[pos] == b'/' {
             let s = pos + 1;
@@ -1087,7 +1136,9 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
                 has_height = true;
             }
         } else if stream[pos] == b'(' {
-            let (_, next) = scan_literal_string(stream, pos)?;
+            let Some((_, next)) = scan_literal_string(stream, pos) else {
+                return (None, header_end - after_bi);
+            };
             pos = next;
         } else if stream[pos] == b'[' {
             let (_, next) = scan_content_array(stream, pos);
@@ -1096,7 +1147,8 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
             && stream.get(pos + 2).is_some_and(|&b| is_pdf_whitespace(b))
         {
             // Single whitespace byte follows `ID` before binary data.
-            id_end = Some(pos + 3);
+            pos += 3;
+            id_end = Some(pos);
             break;
         } else {
             pos += 1;
@@ -1104,10 +1156,13 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
     }
 
     if !has_width || !has_height {
-        return None;
+        return (None, pos - after_bi);
     }
 
-    let data_start = id_end?;
+    let Some(data_start) = id_end else {
+        return (None, pos - after_bi);
+    };
+    let stream = full;
     let mut scan = data_start;
     while scan + 1 < stream.len() {
         if stream[scan] == b'E'
@@ -1117,12 +1172,12 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
                 .get(scan + 2)
                 .is_none_or(|&b| is_pdf_whitespace(b) || is_pdf_delimiter(b))
         {
-            return Some(scan + 2);
+            return (Some(scan + 2), scan + 2 - after_bi);
         }
         scan += 1;
     }
 
-    None
+    (None, stream.len() - after_bi)
 }
 
 fn skip_content_ws_and_comments(stream: &[u8], pos: &mut usize) {
@@ -1146,4 +1201,37 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[test]
+fn segment_coordinates() {
+    for all in [false, true] {
+        let work = Extraction::new(&Config::new().with_max_page_tokens(2));
+        tokenize(b"1 2 m 3 4 l", &work, all);
+        assert_eq!(work.check().is_err(), all);
+    }
+}
+#[test]
+fn content_operands() {
+    for data in [b"BT ET < BT".as_slice(), b"BT ET [< BT"] {
+        let work = Extraction::default();
+        assert_eq!(tokenize(data, &work, true).len(), 2);
+    }
+    let work = Extraction::default();
+    work.scanned.set((256 << 20) - 2);
+    tokenize(b"BT", &work, true);
+    assert!(work.check().is_ok());
+    tokenize(b"ET", &work, true);
+    assert!(work.check().is_err());
+}
+#[test]
+fn inline_image_reads() {
+    let img = "BI /W 1 /H 1 ID x EI ";
+    let data = img.repeat(10000) + "BT ET";
+    let work = Extraction::default();
+    assert_eq!(tokenize(data.as_bytes(), &work, true).len(), 2);
+    assert_eq!(work.lookahead.get(), (img.len() - 3) * 10000);
+    work.lookahead.set((32 << 20) - 1);
+    tokenize(img.as_bytes(), &work, true);
+    assert!(work.check().is_err());
 }

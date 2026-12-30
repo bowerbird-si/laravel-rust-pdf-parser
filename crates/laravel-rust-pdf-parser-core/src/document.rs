@@ -166,6 +166,7 @@ impl Document {
                 };
                 let set = sets.entry(std::ptr::from_ref(sub)).or_insert_with(|| {
                     let mut set = Resources::default();
+                    let mut unique = HashSet::new();
                     for (name, v) in sub.elements() {
                         let id = match v {
                             Element::Dict(h) if font => {
@@ -182,6 +183,7 @@ impl Document {
                         };
                         if let Some(id) = id {
                             if !font
+                                && unique.insert(id)
                                 && self
                                     .get_object_by_id(id)
                                     .is_some_and(|o| *o.kind() == ObjectKind::FormXObject)
@@ -720,15 +722,16 @@ impl Document {
         let mut tokens = 0;
         let mut total = 0;
         let mut texts = Vec::with_capacity(take_count);
+        let work = crate::budget::Extraction::new(self.config());
         for page in pages.into_iter().take(take_count) {
-            let work = crate::budget::Extraction::default();
+            work.tokens.set(0);
             work.bytes.set(total);
             let raw = page.text_counted(&work);
             work.check()?;
             crate::budget::charge(
                 &mut tokens,
                 work.tokens.get(),
-                32_000_000,
+                self.config.max_total_tokens(),
                 crate::LimitKind::Values,
             )?;
 
@@ -793,4 +796,33 @@ impl Document {
 /// Trims the exact ASCII whitespace set used by PHP's `trim()` (`" \t\n\r\0\x0B"`).
 fn trim_php_ascii_ws(s: &str) -> &str {
     s.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B'])
+}
+
+#[test]
+fn shared_form_names() -> Result<(), PdfError> {
+    let mut doc = Document::new();
+    let page = ObjectId::new(1, 0);
+    let form = ObjectId::new(3, 0);
+    doc.set_objects(vec![
+        PdfObject::new(
+            page,
+            Header::parse(b"<< /Type /Page /Resources << /XObject 2 0 R >> >>", 32)?,
+            None,
+        ),
+        PdfObject::new(
+            ObjectId::new(2, 0),
+            Header::parse(b"<< /X 3 0 R /Y 3 0 R >>", 32)?,
+            None,
+        ),
+        PdfObject::new(
+            form,
+            Header::parse(b"<< /Type /XObject /Subtype /Form >>", 32)?,
+            None,
+        ),
+    ]);
+    doc.init()?;
+    let set = doc.resources(page, false);
+    assert_eq!(set.forms, [form]);
+    assert_eq!(set.pairs.len(), 2);
+    Ok(())
 }

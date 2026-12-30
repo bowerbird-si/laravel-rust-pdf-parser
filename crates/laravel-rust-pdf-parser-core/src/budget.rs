@@ -1,7 +1,7 @@
 use crate::{LimitKind, PdfError};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkBudget {
-    pub values: usize,
+    pub checked: std::collections::HashSet<usize>,
     pub forms: usize,
     pub seen: std::collections::HashSet<crate::element::ObjectId>,
 }
@@ -60,10 +60,27 @@ use std::cell::Cell;
 #[derive(Default)]
 pub(crate) struct Extraction {
     pub tokens: Cell<usize>,
+    page_limit: Option<usize>,
+    pub scanned: Cell<usize>,
+    pub forms: Cell<usize>,
     pub bytes: Cell<usize>,
     pub lookahead: Cell<usize>,
 }
 impl Extraction {
+    pub fn new(cfg: &crate::Config) -> Self {
+        Self {
+            page_limit: Some(cfg.max_page_tokens()),
+            ..Self::default()
+        }
+    }
+    pub fn limit(&self) -> usize {
+        self.page_limit.unwrap_or(1_000_000)
+    }
+    pub fn finish(&self, s: String) -> Result<String, PdfError> {
+        self.bytes.set(self.bytes.get().max(s.len()));
+        self.check()?;
+        Ok(s)
+    }
     pub fn add(counter: &Cell<usize>, n: usize, limit: usize) -> bool {
         let next = counter.get().saturating_add(n);
         counter.set(next);
@@ -71,7 +88,9 @@ impl Extraction {
     }
     pub fn check(&self) -> Result<(), PdfError> {
         for (used, limit, kind) in [
-            (self.tokens.get(), 1_000_000, LimitKind::Values),
+            (self.tokens.get(), self.limit(), LimitKind::Values),
+            (self.scanned.get(), 256 << 20, LimitKind::Values),
+            (self.forms.get(), 100_000, LimitKind::Forms),
             (self.lookahead.get(), 32 << 20, LimitKind::Values),
             (self.bytes.get(), 16 << 20, LimitKind::TextBytes),
         ] {

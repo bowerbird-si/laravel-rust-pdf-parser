@@ -76,6 +76,9 @@ pub struct Config {
     max_xref_sections: usize,
     max_indirection_depth: usize,
     max_page_tree_depth: usize,
+    max_values: usize,
+    max_page_tokens: usize,
+    max_total_tokens: usize,
     max_pages: usize,
     max_bfrange_span: usize,
     max_cmap_entries: usize,
@@ -103,6 +106,9 @@ impl Config {
             ("max_xref_sections", self.max_xref_sections),
             ("max_indirection_depth", self.max_indirection_depth),
             ("max_page_tree_depth", self.max_page_tree_depth),
+            ("max_values", self.max_values),
+            ("max_page_tokens", self.max_page_tokens),
+            ("max_total_tokens", self.max_total_tokens),
             ("max_pages", self.max_pages),
             ("max_bfrange_span", self.max_bfrange_span),
             ("max_cmap_entries", self.max_cmap_entries),
@@ -140,6 +146,9 @@ impl Config {
             max_xref_sections: DEFAULT_MAX_XREF_SECTIONS,
             max_indirection_depth: DEFAULT_MAX_INDIRECTION_DEPTH,
             max_page_tree_depth: DEFAULT_MAX_PAGE_TREE_DEPTH,
+            max_values: 2_000_000,
+            max_page_tokens: 1_000_000,
+            max_total_tokens: 32_000_000,
             max_pages: DEFAULT_MAX_PAGES,
             max_bfrange_span: DEFAULT_MAX_BFRANGE_SPAN,
             max_cmap_entries: DEFAULT_MAX_CMAP_ENTRIES,
@@ -513,5 +522,47 @@ impl Config {
     #[must_use]
     pub fn is_whitespace(&self, byte: u8) -> bool {
         self.pdf_whitespaces.contains(&byte)
+    }
+}
+
+impl Config {
+    /// Returns the limit on parsed object values.
+    #[must_use]
+    pub fn max_values(&self) -> usize {
+        self.max_values
+    }
+    /// Sets the limit on parsed object values (default 2_000_000).
+    #[must_use]
+    pub fn with_max_values(mut self, limit: usize) -> Self {
+        self.max_values = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on content tokens per page.
+    #[must_use]
+    pub fn max_page_tokens(&self) -> usize {
+        self.max_page_tokens
+    }
+    /// Sets the limit on content tokens per page (default 1_000_000).
+    #[must_use]
+    pub fn with_max_page_tokens(mut self, limit: usize) -> Self {
+        self.max_page_tokens = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on content tokens per document text call.
+    #[must_use]
+    pub fn max_total_tokens(&self) -> usize {
+        self.max_total_tokens
+    }
+    /// Sets the limit on content tokens per document text call (default 32_000_000).
+    #[must_use]
+    pub fn with_max_total_tokens(mut self, limit: usize) -> Self {
+        self.max_total_tokens = limit;
+        self
     }
 }

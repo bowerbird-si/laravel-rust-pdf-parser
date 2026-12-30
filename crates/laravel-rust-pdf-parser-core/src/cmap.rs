@@ -21,6 +21,45 @@ pub struct ToUnicodeCMap {
 }
 
 impl ToUnicodeCMap {
+    // Higher source indices take precedence between successive endpoints.
+    fn normalize_ranges(&mut self) {
+        let src = &self.ranges;
+        if src.windows(2).all(|pair| pair[0].1 < pair[1].0) {
+            return;
+        }
+        let mut events = Vec::with_capacity(src.len() * 2);
+        for (i, (lo, hi, _)) in src.iter().enumerate() {
+            events.push((u64::from(*lo), Some(i)));
+            events.push((u64::from(*hi) + 1, None));
+        }
+        events.sort_unstable();
+        let mut active = std::collections::BinaryHeap::new();
+        let mut out = Vec::with_capacity(src.len());
+        for pair in events.windows(2) {
+            let (at, index) = pair[0];
+            if let Some(i) = index {
+                active.push(i)
+            }
+            if at == pair[1].0 {
+                continue;
+            }
+            while active.peek().is_some_and(|&i| u64::from(src[i].1) < at) {
+                active.pop();
+            }
+            if let Some(&i) = active.peek() {
+                let (start, _, units) = &src[i];
+                let lo = u32::try_from(at).unwrap_or(u32::MAX);
+                let hi = u32::try_from(pair[1].0 - 1).unwrap_or(u32::MAX);
+                let mut base = units.clone();
+                if let Some(last) = base.last_mut() {
+                    *last = last.wrapping_add(u16::try_from((lo - start) & 65535).unwrap_or_default());
+                }
+                out.push((lo, hi, base));
+            }
+        }
+        self.ranges = out;
+    }
+
     pub(crate) fn reverse(&self, ch: char) -> Option<u32> {
         self.ranges.iter().rev().find_map(|(lo, hi, units)| {
             let [unit] = units.as_slice() else { return None };
@@ -34,11 +73,11 @@ impl ToUnicodeCMap {
         if let Some(s) = self.table.get(&code) {
             return Some(s.clone());
         }
-        let (lo, _, units) = self
-            .ranges
-            .iter()
-            .rev()
-            .find(|(lo, hi, _)| (*lo..=*hi).contains(&code))?;
+        let index = self.ranges.partition_point(|(_, hi, _)| *hi < code);
+        let (lo, _, units) = self.ranges.get(index)?;
+        if code < *lo {
+            return None;
+        }
         let mut out = units.clone();
         if let Some(v) = out.last_mut() {
             *v = v.wrapping_add(u16::try_from((code - lo) & 65535).ok()?);
@@ -215,6 +254,7 @@ impl ToUnicodeCMap {
             }
         }
 
+        cmap.normalize_ranges();
         Ok((cmap, mappings))
     }
 }

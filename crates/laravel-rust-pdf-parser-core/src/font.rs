@@ -273,11 +273,11 @@ impl Font {
     /// `ToUnicode` CMap, `/Encoding`, or Windows-1252 fallback.
     ///
     /// PHP equivalent: `Font::decodeContent(string $text)`.
-    #[must_use]
-    pub fn decode_content(&self, bytes: &[u8]) -> String {
-        self.content_counted(bytes, &crate::budget::Extraction::default())
+    pub fn decode_content(&self, bytes: &[u8]) -> Result<String, crate::PdfError> {
+        let work = crate::budget::Extraction::default();
+        work.finish(self.content_counted(bytes, &work))
     }
-    fn content_counted(&self, bytes: &[u8], work: &crate::budget::Extraction) -> String {
+    pub(crate) fn content_counted(&self, bytes: &[u8], work: &crate::budget::Extraction) -> String {
         if bytes.is_empty() {
             return String::new();
         }
@@ -331,14 +331,14 @@ impl Font {
     /// Decodes a sequence of `Tj`/`TJ` operands with kerning-based word-space insertion.
     ///
     /// PHP equivalent: `Font::decodeText(array $commands, float $fontFactor = 4)`.
-    #[must_use]
-    pub fn decode_text(&self, operands: &[TextOperand], font_factor: f64, font_space_limit: i32) -> String {
-        self.decode_counted(
-            operands,
-            font_factor,
-            font_space_limit,
-            &crate::budget::Extraction::default(),
-        )
+    pub fn decode_text(
+        &self,
+        operands: &[TextOperand],
+        font_factor: f64,
+        font_space_limit: i32,
+    ) -> Result<String, crate::PdfError> {
+        let work = crate::budget::Extraction::default();
+        work.finish(self.decode_counted(operands, font_factor, font_space_limit, &work))
     }
     pub(crate) fn decode_counted(
         &self,
