@@ -115,14 +115,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     for (&id, &entry) in &xref_entries {
         match entry {
             XrefEntry::Free => {}
-            XrefEntry::Uncompressed { offset } => {
-                let mut start = offset;
-                if start < data.len() {
-                    skip_ws_and_comments(&data, &mut start);
-                    count.scan(start - offset)?;
-                }
-                uncompressed.push((id, start));
-            }
+            XrefEntry::Uncompressed { offset } => uncompressed.push((id, offset)),
             XrefEntry::Compressed { obj_stm, index } => {
                 compressed_ids.insert(id, (obj_stm, index));
             }
@@ -168,16 +161,19 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             continue;
         }
 
+        // Preserve the original boundaries between neighboring object entries.
+        let mut start = offset;
+        skip_ws_and_comments(&data[..end], &mut start);
         if let Some(ParsedIndirect {
             header,
             raw_element,
             raw_stream,
             ..
-        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth(), &mut count)
+        }) = parse_indirect_object_at(&data[..end], start, config.max_nesting_depth(), &mut count)
         {
             let idx = staged.len();
             staged.push(StagedObject {
-                offset,
+                offset: start,
                 id,
                 header,
                 raw_element,
