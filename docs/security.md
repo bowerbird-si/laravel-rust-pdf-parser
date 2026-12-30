@@ -24,3 +24,11 @@ Trust boundaries, default resource limits enforced by the parser, and applicatio
 ## Fuzzing and vulnerability reporting
 
 Committed `cargo-fuzz` targets (`fuzz_parse_content`, `fuzz_filters`, `fuzz_cmap_and_xmp`) and synthetic seed corpora live under `fuzz/`. See the [threat model](../design/threat-model.md) for the full threat matrix and [SECURITY.md](../SECURITY.md) for private vulnerability reporting.
+
+## Setting a worker budget
+
+Stream byte limits return an error even when ordinary decoding errors are tolerated. The parser checks the page count when it opens the document. Each use of a content stream counts toward a separate page-content budget equal to the document decode cap. Empty entries cost one byte. This also applies when an indirect object holds an array of streams. The default allows 100,000 pages and 256 MiB of page content.
+
+Each ToUnicode mapping counts toward the CMap entry limit, including replacements. A destination can contain up to 256 UTF-8 bytes. Form extraction follows the configured indirect reference depth up to 64 nested forms.
+
+For uploads, run parsing and extraction in a worker process with a memory limit and a deadline. Terminate the worker if its deadline expires. The parser limits work by counting bytes, objects and references. It does not enforce a wall-clock deadline or interrupt a blocked file read.

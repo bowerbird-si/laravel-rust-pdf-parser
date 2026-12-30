@@ -6,6 +6,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::cmap::ToUnicodeCMap;
+use std::sync::Arc;
+type PageFonts = Arc<[(String, ObjectId)]>;
+type PageList = Vec<(ObjectId, PageFonts)>;
 use crate::config::Config;
 use crate::element::{Element, Header, MetadataValue, ObjectId};
 use crate::encoding::Encoding;
@@ -169,8 +172,9 @@ impl Document {
         }
 
         // 4. Initialize Font objects (ToUnicode CMap, Encoding, Widths, DescendantFonts).
+        let mut maps = HashMap::new();
         for id in font_ids {
-            let font = self.build_font(id)?;
+            let font = self.build_font(id, &mut maps)?;
             self.font_order.push(id);
             self.fonts.insert(id, font);
         }
@@ -178,7 +182,11 @@ impl Document {
         Ok(())
     }
 
-    fn build_font(&self, id: ObjectId) -> Result<Font, PdfError> {
+    fn build_font(
+        &self,
+        id: ObjectId,
+        maps: &mut HashMap<ObjectId, Arc<ToUnicodeCMap>>,
+    ) -> Result<Font, PdfError> {
         let Some(obj) = self.get_object_by_id(id) else {
             return Ok(Font::empty());
         };
@@ -192,7 +200,13 @@ impl Document {
             && let Some(bytes) = to_unicode_obj.content()
             && !bytes.is_empty()
         {
-            Some(ToUnicodeCMap::parse(bytes, &self.config)?)
+            if let Some(cached) = maps.get(&to_unicode_obj.id()) {
+                Some(Arc::clone(cached))
+            } else {
+                let map = Arc::new(ToUnicodeCMap::parse(bytes, &self.config)?);
+                maps.insert(to_unicode_obj.id(), Arc::clone(&map));
+                Some(map)
+            }
         } else {
             None
         };
@@ -409,16 +423,16 @@ impl Document {
     ///
     /// PHP equivalent: `Document::getPages()`.
     pub fn get_pages(&self) -> Result<Vec<Page<'_>>, PdfError> {
-        let mut collected: Vec<(ObjectId, Vec<(String, ObjectId)>)> = Vec::new();
+        let mut collected: PageList = Vec::new();
         let mut visited_nodes = HashSet::new();
 
         // Priority 1: first `/Type /Catalog` -> `/Pages` deep traversal.
         if let Some(catalog) = self.get_objects_by_type("Catalog", None).first() {
             if let Some(pages_id) = catalog.header().get("Pages").as_xref() {
-                self.collect_pages_recursive(pages_id, &[], true, 0, &mut visited_nodes, &mut collected);
+                self.collect_pages(pages_id, true, &mut visited_nodes, &mut collected);
             }
             if !collected.is_empty() {
-                return Ok(self.wrap_pages(collected));
+                return self.checked_pages(collected);
             }
         }
 
@@ -426,18 +440,21 @@ impl Document {
         let pages_objs = self.get_objects_by_type("Pages", None);
         if !pages_objs.is_empty() {
             for p_obj in pages_objs {
-                self.collect_pages_recursive(p_obj.id(), &[], true, 0, &mut visited_nodes, &mut collected);
+                self.collect_pages(p_obj.id(), true, &mut visited_nodes, &mut collected);
             }
-            return Ok(self.wrap_pages(collected));
+            return self.checked_pages(collected);
         }
 
         // Priority 3: all `/Type /Page` objects in object-map order.
         let page_objs = self.get_objects_by_type("Page", None);
         if !page_objs.is_empty() {
-            for p_obj in page_objs {
-                collected.push((p_obj.id(), Vec::new()));
+            for p_obj in page_objs
+                .into_iter()
+                .take(self.config.max_pages().saturating_add(1))
+            {
+                collected.push((p_obj.id(), Arc::default()));
             }
-            return Ok(self.wrap_pages(collected));
+            return self.checked_pages(collected);
         }
 
         // Priority 4: missing catalog error.
@@ -452,62 +469,35 @@ impl Document {
     pub fn get_pages_from_node(&self, pages_id: ObjectId, deep: bool) -> Vec<Page<'_>> {
         let mut collected = Vec::new();
         let mut visited_nodes = HashSet::new();
-        self.collect_pages_recursive(pages_id, &[], deep, 0, &mut visited_nodes, &mut collected);
+        self.collect_pages(pages_id, deep, &mut visited_nodes, &mut collected);
+        collected.truncate(self.config.max_pages());
         self.wrap_pages(collected)
     }
 
-    fn collect_pages_recursive(
-        &self,
-        node_id: ObjectId,
-        inherited_fonts: &[(String, ObjectId)],
-        deep: bool,
-        depth: usize,
-        visited_nodes: &mut HashSet<ObjectId>,
-        out: &mut Vec<(ObjectId, Vec<(String, ObjectId)>)>,
-    ) {
-        if depth > self.config.max_page_tree_depth() || out.len() >= self.config.max_objects() {
-            return;
-        }
-        // Permanently mark each visited `/Pages` node so both cycles and empty diamond DAGs
-        // terminate in O(V) time.
-        if !visited_nodes.insert(node_id) {
-            return;
-        }
-
-        if let Some(obj) = self.get_object_by_id(node_id) {
-            let obj_type = obj.header().get("Type").as_name().unwrap_or("");
-            if obj_type == "Page" {
-                out.push((node_id, inherited_fonts.to_vec()));
-            } else {
-                // Collect fonts on this `/Pages` node to inherit onto descendants.
-                let node_fonts = self.extract_resource_fonts(obj.header());
-                let effective_fonts: Vec<(String, ObjectId)> = if node_fonts.is_empty() {
-                    inherited_fonts.to_vec()
-                } else {
-                    node_fonts
-                };
-
-                let kids = self.resolve_kids_array(obj.header().get("Kids"));
-                for kid_id in kids {
-                    if out.len() >= self.config.max_objects() {
-                        break;
-                    }
-                    if let Some(kid_obj) = self.get_object_by_id(kid_id) {
-                        let kid_type = kid_obj.header().get("Type").as_name().unwrap_or("");
-                        if kid_type == "Page" {
-                            out.push((kid_id, effective_fonts.clone()));
-                        } else if deep {
-                            self.collect_pages_recursive(
-                                kid_id,
-                                &effective_fonts,
-                                true,
-                                depth + 1,
-                                visited_nodes,
-                                out,
-                            );
-                        }
-                    }
-                }
+    fn collect_pages(&self, root: ObjectId, deep: bool, visited: &mut HashSet<ObjectId>, out: &mut PageList) {
+        let mut pending = vec![(root, 0usize, PageFonts::default())];
+        while let Some((id, depth, inherited)) = pending.pop() {
+            if out.len() > self.config.max_pages() {
+                break;
+            }
+            let Some(obj) = self.get_object_by_id(id) else {
+                continue;
+            };
+            if obj.header().get("Type").as_name() == Some("Page") {
+                out.push((id, inherited));
+                continue;
+            }
+            if (!deep && depth != 0) || depth > self.config.max_page_tree_depth() || !visited.insert(id) {
+                continue;
+            }
+            let own = self.extract_resource_fonts(obj.header());
+            let fonts = if own.is_empty() { inherited } else { own.into() };
+            for child in self
+                .resolve_kids_array(obj.header().get("Kids"))
+                .into_iter()
+                .rev()
+            {
+                pending.push((child, depth + 1, Arc::clone(&fonts)));
             }
         }
     }
@@ -572,7 +562,25 @@ impl Document {
         out
     }
 
-    fn wrap_pages(&self, items: Vec<(ObjectId, Vec<(String, ObjectId)>)>) -> Vec<Page<'_>> {
+    fn checked_pages(&self, items: PageList) -> Result<Vec<Page<'_>>, PdfError> {
+        if items.len() > self.config.max_pages() {
+            return Err(PdfError::LimitExceeded {
+                kind: crate::LimitKind::Pages,
+                limit: self.config.max_pages(),
+            });
+        }
+        let pages = self.wrap_pages(items);
+        let limit = self.config.max_total_decoded_bytes();
+        if limit != 0 {
+            let mut remaining = limit;
+            for page in &pages {
+                page.charge_contents(&mut remaining)?;
+            }
+        }
+        Ok(pages)
+    }
+
+    fn wrap_pages(&self, items: PageList) -> Vec<Page<'_>> {
         items
             .into_iter()
             .enumerate()

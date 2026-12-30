@@ -5,7 +5,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel_rust_pdf_parser_core::{
     Config, DEFAULT_DECODE_MEMORY_LIMIT, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_NESTING_DEPTH,
-    DEFAULT_MAX_TOTAL_DECODED_BYTES, Parser,
+    DEFAULT_MAX_PAGES, DEFAULT_MAX_TOTAL_DECODED_BYTES, Parser,
 };
 
 /// Laravel configuration section for the PDF parser (`pdf_parser.*`).
@@ -36,6 +36,8 @@ pub struct PdfParserConfig {
     pub max_total_decoded_bytes: usize,
     /// Maximum raw PDF input size in bytes (default 256 MiB; `0` disables).
     pub max_input_bytes: usize,
+    /// Maximum number of pages collected in a document.
+    pub max_pages: usize,
     /// Maximum nested array/dictionary depth (`5000`).
     pub max_nesting_depth: usize,
     /// Include font resource ID and size in `Page::get_data_tm()` (`false`).
@@ -57,6 +59,7 @@ impl Default for PdfParserConfig {
             decode_memory_limit: DEFAULT_DECODE_MEMORY_LIMIT,
             max_total_decoded_bytes: DEFAULT_MAX_TOTAL_DECODED_BYTES,
             max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
+            max_pages: DEFAULT_MAX_PAGES,
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
             data_tm_font_info: false,
             ignore_encryption: false,
@@ -77,6 +80,7 @@ impl PdfParserConfig {
             .with_decode_memory_limit(self.decode_memory_limit)
             .with_max_total_decoded_bytes(self.max_total_decoded_bytes)
             .with_max_input_bytes(self.max_input_bytes)
+            .with_max_pages(self.max_pages)
             .with_max_nesting_depth(self.max_nesting_depth)
             .with_data_tm_font_info(self.data_tm_font_info)
             .with_ignore_encryption(self.ignore_encryption)
@@ -118,6 +122,9 @@ impl ServiceProvider for PdfParserServiceProvider {
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_INPUT_BYTES") {
             section.max_input_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_PAGES") {
+            section.max_pages = v;
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_NESTING_DEPTH") {
             section.max_nesting_depth = v;

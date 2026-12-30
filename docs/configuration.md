@@ -17,6 +17,7 @@ Build a `Config` with chained `with_*` methods and pass it to `Parser::with_conf
 | `with_retain_image_content(bool)` | `PDF_PARSER_RETAIN_IMAGE_CONTENT` | `true` | When `false`, skips decoding and storing `/Type /XObject /Subtype /Image` stream bytes. |
 | `with_decode_memory_limit(usize)` | `PDF_PARSER_DECODE_MEMORY_LIMIT` | `67_108_864` (64 MiB) | Maximum decompressed bytes per stream (`0` disables the cap). |
 | `with_max_total_decoded_bytes(usize)` | `PDF_PARSER_MAX_TOTAL_DECODED_BYTES` | `268_435_456` (256 MiB) | Cumulative decoded byte cap across all streams in one document (`0` disables). |
+| `with_max_pages(usize)` | `PDF_PARSER_MAX_PAGES` | `100_000` | Maximum page count, including repeated page references. |
 | `with_max_input_bytes(usize)` | `PDF_PARSER_MAX_INPUT_BYTES` | `268_435_456` (256 MiB) | Maximum raw PDF input slice size (`0` disables). |
 | `with_max_nesting_depth(usize)` | `PDF_PARSER_MAX_NESTING_DEPTH` | `5000` | Maximum nesting depth for arrays `[...]` and dictionaries `<< ... >>`; deeper containers are skipped cleanly. |
 | `with_data_tm_font_info(bool)` | `PDF_PARSER_DATA_TM_FONT_INFO` | `false` | Appends active font resource ID and font size to `Page::get_data_tm()` entries. |

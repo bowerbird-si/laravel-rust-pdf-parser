@@ -71,6 +71,9 @@ impl Parser {
             .collect();
         doc.set_objects(objects);
         doc.init()?;
+        if let Err(err @ PdfError::LimitExceeded { .. }) = doc.get_pages() {
+            return Err(err);
+        }
 
         Ok(doc)
     }
@@ -82,7 +85,16 @@ impl Parser {
     ///
     /// PHP equivalent: `Parser::parseFile(string $filename)`.
     pub fn parse_file(&self, path: impl AsRef<Path>) -> Result<Document, PdfError> {
-        let bytes = std::fs::read(path)?;
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let limit = self.config.max_input_bytes();
+        let end = if limit == 0 {
+            u64::MAX
+        } else {
+            (limit as u64).saturating_add(1)
+        };
+        let mut bytes = Vec::new();
+        file.take(end).read_to_end(&mut bytes)?;
         self.parse_content(&bytes)
     }
 }

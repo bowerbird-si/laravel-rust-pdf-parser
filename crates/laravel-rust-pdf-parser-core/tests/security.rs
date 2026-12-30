@@ -494,3 +494,46 @@ fn security_png_predictor_huge_columns_does_not_oom() {
     let out = filters::decode_predictor(&tiny, params, 4096).unwrap();
     assert_eq!(out, vec![1, 2, 3, 4]);
 }
+
+#[test]
+fn page_collection_options() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents [5 0 R 5 0 R] >>".into(),
+            ),
+            (4, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into()),
+            (5, "<< /Length 12 >>\nstream\nBT (A) Tj ET\nendstream".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    for (cfg, expected) in [
+        (Config::new().with_max_pages(1), LimitKind::Pages),
+        (
+            Config::new().with_max_total_decoded_bytes(24),
+            LimitKind::TotalDecodedBytes,
+        ),
+    ] {
+        assert!(
+            matches!(Parser::with_config(cfg).parse_content(&pdf), Err(PdfError::LimitExceeded{kind,..}) if kind==expected)
+        );
+    }
+    let cfg = Config::new().with_max_pages(2).with_max_total_decoded_bytes(36);
+    let doc = Parser::with_config(cfg).parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_pages().unwrap().len(), 2);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/fixtures/pdfs/simple_hello.pdf");
+    assert!(matches!(
+        Parser::with_config(Config::new().with_max_input_bytes(16)).parse_file(&path),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::InputBytes,
+            ..
+        })
+    ));
+    Parser::with_config(Config::new().with_max_input_bytes(usize::MAX))
+        .parse_file(path)
+        .unwrap();
+}

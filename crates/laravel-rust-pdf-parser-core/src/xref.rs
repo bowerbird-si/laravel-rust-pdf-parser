@@ -113,7 +113,19 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     let mut staged: Vec<StagedObject<'_>> = Vec::with_capacity(uncompressed.len());
     let mut staged_index: HashMap<ObjectId, usize> = HashMap::with_capacity(uncompressed.len());
 
+    let mut offsets: Vec<_> = uncompressed.iter().map(|&(_, pos)| pos).collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut parsed_offsets = HashSet::new();
     for (id, offset) in uncompressed {
+        if !parsed_offsets.insert(offset) {
+            continue;
+        }
+        let end = offsets
+            .get(offsets.partition_point(|&pos| pos <= offset))
+            .copied()
+            .unwrap_or(data.len())
+            .min(data.len());
         if offset >= data.len() {
             continue;
         }
@@ -121,7 +133,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             header,
             raw_element,
             raw_stream,
-        }) = parse_indirect_object_at(&data, offset, config.max_nesting_depth())
+        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth())
         {
             let idx = staged.len();
             staged.push(StagedObject {
@@ -300,6 +312,7 @@ fn parse_xref_chain(
     let mut visited_offsets: HashSet<usize> = HashSet::new();
     let mut next_offset = Some(initial_offset);
     let mut sections = 0usize;
+    let mut total_entries = 0usize;
 
     while let Some(offset) = next_offset {
         if !visited_offsets.insert(offset) {
@@ -324,9 +337,16 @@ fn parse_xref_chain(
 
         let section_trailer = if data.get(pos..pos + 4) == Some(b"xref") {
             pos += 4;
-            parse_classic_xref_section(data, pos, config, &mut entries)?
+            parse_classic_xref_section(data, pos, config, &mut total_entries, &mut entries)?
         } else if parse_obj_header_prefix(data, pos).is_some() {
-            parse_xref_stream_section(data, pos, config, &mut entries, total_decoded_bytes)?
+            parse_xref_stream_section(
+                data,
+                pos,
+                config,
+                &mut total_entries,
+                &mut entries,
+                total_decoded_bytes,
+            )?
         } else {
             return Err(PdfError::InvalidXref(
                 "Unable to find xref (PDF corrupted?)".to_owned(),
@@ -342,7 +362,14 @@ fn parse_xref_chain(
             let mut stm_pos = xref_stm_off;
             skip_ws_and_comments(data, &mut stm_pos);
             if parse_obj_header_prefix(data, stm_pos).is_some() {
-                let _ = parse_xref_stream_section(data, stm_pos, config, &mut entries, total_decoded_bytes)?;
+                let _ = parse_xref_stream_section(
+                    data,
+                    stm_pos,
+                    config,
+                    &mut total_entries,
+                    &mut entries,
+                    total_decoded_bytes,
+                )?;
             }
         }
 
@@ -372,6 +399,7 @@ fn parse_classic_xref_section(
     data: &[u8],
     mut pos: usize,
     config: &Config,
+    total_entries: &mut usize,
     entries: &mut HashMap<ObjectId, XrefEntry>,
 ) -> Result<Header, PdfError> {
     loop {
@@ -393,7 +421,8 @@ fn parse_classic_xref_section(
             .ok_or_else(|| PdfError::InvalidXref("Invalid xref subsection count".to_owned()))?;
         pos = p3;
 
-        if entries.len().saturating_add(count) > config.max_xref_entries() {
+        *total_entries = total_entries.saturating_add(count);
+        if *total_entries > config.max_xref_entries() {
             return Err(PdfError::LimitExceeded {
                 kind: LimitKind::XrefEntries,
                 limit: config.max_xref_entries(),
@@ -440,6 +469,7 @@ fn parse_xref_stream_section(
     data: &[u8],
     offset: usize,
     config: &Config,
+    total_entries: &mut usize,
     entries: &mut HashMap<ObjectId, XrefEntry>,
     total_decoded_bytes: &mut usize,
 ) -> Result<Header, PdfError> {
@@ -516,7 +546,8 @@ fn parse_xref_stream_section(
 
     let mut cursor = 0usize;
     for (first, count) in index_pairs {
-        if entries.len().saturating_add(count) > config.max_xref_entries() {
+        *total_entries = total_entries.saturating_add(count);
+        if *total_entries > config.max_xref_entries() {
             return Err(PdfError::LimitExceeded {
                 kind: LimitKind::XrefEntries,
                 limit: config.max_xref_entries(),
@@ -809,12 +840,7 @@ fn apply_filter_chain(
                         limit: config.max_total_decoded_bytes(),
                     });
                 }
-                if kind == LimitKind::TotalDecodedBytes || !config.ignore_filter_decoding_errors() {
-                    return Err(PdfError::LimitExceeded { kind, limit });
-                }
-                // Abort without exceeding the memory budget.
-                remaining.extend(filters[idx..].iter().cloned());
-                break;
+                return Err(PdfError::LimitExceeded { kind, limit });
             }
             Err(err) => {
                 if !config.ignore_filter_decoding_errors() {

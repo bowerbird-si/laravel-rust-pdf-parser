@@ -20,6 +20,8 @@ pub const DEFAULT_MAX_XREF_SECTIONS: usize = 1024;
 pub const DEFAULT_MAX_INDIRECTION_DEPTH: usize = 64;
 /// Default maximum `/Pages` tree traversal depth.
 pub const DEFAULT_MAX_PAGE_TREE_DEPTH: usize = 1024;
+/// Maximum number of pages collected by default.
+pub const DEFAULT_MAX_PAGES: usize = 100_000;
 /// Default maximum `beginbfrange` span in a `ToUnicode` CMap.
 pub const DEFAULT_MAX_BFRANGE_SPAN: usize = 65_536;
 /// Default maximum total CMap entries per font.
@@ -74,6 +76,7 @@ pub struct Config {
     max_xref_sections: usize,
     max_indirection_depth: usize,
     max_page_tree_depth: usize,
+    max_pages: usize,
     max_bfrange_span: usize,
     max_cmap_entries: usize,
     max_xmp_bytes: usize,
@@ -112,6 +115,7 @@ impl Config {
             max_xref_sections: DEFAULT_MAX_XREF_SECTIONS,
             max_indirection_depth: DEFAULT_MAX_INDIRECTION_DEPTH,
             max_page_tree_depth: DEFAULT_MAX_PAGE_TREE_DEPTH,
+            max_pages: DEFAULT_MAX_PAGES,
             max_bfrange_span: DEFAULT_MAX_BFRANGE_SPAN,
             max_cmap_entries: DEFAULT_MAX_CMAP_ENTRIES,
             max_xmp_bytes: DEFAULT_MAX_XMP_BYTES,
@@ -386,6 +390,19 @@ impl Config {
     #[must_use]
     pub fn with_max_indirection_depth(mut self, limit: usize) -> Self {
         self.max_indirection_depth = limit;
+        self
+    }
+
+    /// Maximum number of pages returned by a document traversal.
+    #[must_use]
+    pub fn max_pages(&self) -> usize {
+        self.max_pages
+    }
+
+    /// Sets the page count limit, for example `Config::default().with_max_pages(50)`.
+    #[must_use]
+    pub fn with_max_pages(mut self, limit: usize) -> Self {
+        self.max_pages = limit;
         self
     }
 

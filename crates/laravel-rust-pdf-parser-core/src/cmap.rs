@@ -28,6 +28,7 @@ impl ToUnicodeCMap {
             to_bytes: 1,
             table: HashMap::new(),
         };
+        let mut mappings = 0usize;
         let mut saw_codespace = false;
         let mut saw_bfchar_width = false;
 
@@ -74,7 +75,7 @@ impl ToUnicodeCMap {
                             }
                             if let Some(src_code) = parse_hex_u32(src_hex) {
                                 let dst_str = decode_cmap_target(dst_hex);
-                                insert_bounded(&mut cmap.table, src_code, dst_str, config)?;
+                                insert_bounded(&mut mappings, &mut cmap.table, src_code, dst_str, config)?;
                             }
                             i += 2;
                         } else {
@@ -122,7 +123,7 @@ impl ToUnicodeCMap {
                                     #[allow(clippy::cast_possible_truncation)]
                                     let code = start.wrapping_add(offset as u32);
                                     let text = units_to_string(&units);
-                                    insert_bounded(&mut cmap.table, code, text, config)?;
+                                    insert_bounded(&mut mappings, &mut cmap.table, code, text, config)?;
                                     if let Some(last) = units.last_mut() {
                                         *last = last.wrapping_add(1);
                                     }
@@ -143,7 +144,13 @@ impl ToUnicodeCMap {
                                                 #[allow(clippy::cast_possible_truncation)]
                                                 let code = start.wrapping_add(offset as u32);
                                                 let text = decode_cmap_target(dst_hex);
-                                                insert_bounded(&mut cmap.table, code, text, config)?;
+                                                insert_bounded(
+                                                    &mut mappings,
+                                                    &mut cmap.table,
+                                                    code,
+                                                    text,
+                                                    config,
+                                                )?;
                                                 offset += 1;
                                             }
                                             i += 1;
@@ -171,15 +178,23 @@ impl ToUnicodeCMap {
 }
 
 fn insert_bounded(
+    mappings: &mut usize,
     table: &mut HashMap<u32, String>,
     code: u32,
     text: String,
     config: &Config,
 ) -> Result<(), PdfError> {
-    if !table.contains_key(&code) && table.len() >= config.max_cmap_entries() {
+    *mappings += 1;
+    if *mappings > config.max_cmap_entries() {
         return Err(PdfError::LimitExceeded {
             kind: LimitKind::CmapEntries,
             limit: config.max_cmap_entries(),
+        });
+    }
+    if text.len() > 256 {
+        return Err(PdfError::LimitExceeded {
+            kind: LimitKind::CmapTargetBytes,
+            limit: 256,
         });
     }
     table.insert(code, text);

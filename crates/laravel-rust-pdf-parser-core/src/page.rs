@@ -22,7 +22,7 @@ pub struct Page<'doc> {
     doc: &'doc Document,
     id: ObjectId,
     page_number: usize,
-    inherited_fonts: Vec<(String, ObjectId)>,
+    inherited_fonts: std::sync::Arc<[(String, ObjectId)]>,
 }
 
 impl<'doc> Page<'doc> {
@@ -30,7 +30,7 @@ impl<'doc> Page<'doc> {
         doc: &'doc Document,
         id: ObjectId,
         page_number: usize,
-        inherited_fonts: Vec<(String, ObjectId)>,
+        inherited_fonts: std::sync::Arc<[(String, ObjectId)]>,
     ) -> Self {
         Self {
             doc,
@@ -106,7 +106,7 @@ impl<'doc> Page<'doc> {
             self.doc,
             xobj.id(),
             self.page_number,
-            self.effective_font_refs(),
+            self.effective_font_refs().into(),
         ))
     }
 
@@ -191,7 +191,7 @@ impl<'doc> Page<'doc> {
         let mut visited = HashSet::new();
         visited.insert(self.id);
         visited.insert(xobj.id());
-        let text = self.extract_form_object_text(xobj, true, &mut visited);
+        let text = self.extract_form_object_text(xobj, true, &mut visited, 1);
         format!("{text} ")
     }
 
@@ -237,6 +237,7 @@ impl<'doc> Page<'doc> {
             page: self,
             header: self.header(),
             use_page_fallback_fonts: true,
+            depth: 0,
         };
         let mut visited = HashSet::new();
         visited.insert(self.id);
@@ -258,6 +259,7 @@ impl<'doc> Page<'doc> {
             page: self,
             header: self.header(),
             use_page_fallback_fonts: true,
+            depth: 0,
         };
         let mut visited = HashSet::new();
         visited.insert(self.id);
@@ -277,6 +279,7 @@ impl<'doc> Page<'doc> {
             page: self,
             header: self.header(),
             use_page_fallback_fonts: true,
+            depth: 0,
         };
         extract_data_tm(&stream, self.doc.config(), &resolver)
     }
@@ -311,10 +314,43 @@ impl<'doc> Page<'doc> {
     fn effective_font_refs(&self) -> Vec<(String, ObjectId)> {
         let own = self.doc.extract_resource_fonts(self.header());
         if own.is_empty() {
-            self.inherited_fonts.clone()
+            self.inherited_fonts.to_vec()
         } else {
             own
         }
+    }
+
+    // Account for every use of a stream, including indirect arrays, before concatenation.
+    pub(crate) fn charge_contents(&self, remaining: &mut usize) -> Result<(), crate::PdfError> {
+        let mut charge = |item: &crate::Element| {
+            let size = self
+                .doc
+                .resolve_object(item)
+                .and_then(|o| o.content())
+                .map_or(0, <[u8]>::len);
+            *remaining = remaining
+                .checked_sub(size.max(1))
+                .ok_or(crate::PdfError::LimitExceeded {
+                    kind: crate::LimitKind::TotalDecodedBytes,
+                    limit: self.doc.config().max_total_decoded_bytes(),
+                })?;
+            Ok::<_, crate::PdfError>(())
+        };
+        let contents = self.header().get("Contents");
+        if let Element::Array(items) = contents {
+            for item in items {
+                charge(item)?;
+            }
+        } else if let Some(obj) = self.doc.resolve_object(contents) {
+            if obj.header().elements().first().is_some_and(|(key, _)| key == "0") {
+                for (_, item) in obj.header().elements() {
+                    charge(item)?;
+                }
+            } else {
+                charge(contents)?;
+            }
+        }
+        Ok(())
     }
 
     fn resolve_contents(&self) -> Option<Vec<u8>> {
@@ -375,6 +411,7 @@ impl<'doc> Page<'doc> {
         xobj: &'doc PdfObject,
         positional: bool,
         visited: &mut HashSet<ObjectId>,
+        depth: usize,
     ) -> String {
         let Some(stream) = xobj.content() else {
             return String::new();
@@ -383,6 +420,7 @@ impl<'doc> Page<'doc> {
             page: self,
             header: xobj.header(),
             use_page_fallback_fonts: true,
+            depth,
         };
         let fragments = extract_text_fragments(stream, self.doc.config(), &resolver, positional, visited);
         fragments.concat()
@@ -393,6 +431,7 @@ struct PageResolver<'a, 'doc> {
     page: &'a Page<'doc>,
     header: &'doc Header,
     use_page_fallback_fonts: bool,
+    depth: usize,
 }
 
 impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
@@ -473,10 +512,12 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
         if *obj.kind() != ObjectKind::FormXObject {
             return None;
         }
-        if !visited.insert(obj.id()) {
+        if self.depth >= self.page.doc.config().max_indirection_depth().min(64) || !visited.insert(obj.id()) {
             return None;
         }
-        let text = self.page.extract_form_object_text(obj, positional, visited);
+        let text = self
+            .page
+            .extract_form_object_text(obj, positional, visited, self.depth + 1);
         if text.is_empty() { None } else { Some(text) }
     }
 }

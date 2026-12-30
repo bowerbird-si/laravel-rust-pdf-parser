@@ -1,6 +1,6 @@
 tagline = "PDF parsing, text extraction, font decoding and metadata reading for Laravel for Rust"
 lead = "Independent MIT-licensed Rust implementation of the behaviour of smalot/pdfparser, with a framework-free core crate, bounded stream decoders, ToUnicode CMap support, XMP metadata extraction, and a Laravel for Rust service provider."
-install = 'laravel-rust-pdf-parser = { git = "https://github.com/bowerbird-si/laravel-rust-pdf-parser" }'
+install = 'laravel-rust-pdf-parser = "0.1"'
 
 [[feature]]
 title = "Plain text and layout extraction"

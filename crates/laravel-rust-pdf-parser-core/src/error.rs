@@ -24,10 +24,14 @@ pub enum LimitKind {
     IndirectionDepth,
     /// Page tree traversal depth exceeded [`crate::Config::max_page_tree_depth`].
     PageTreeDepth,
+    /// Number of pages exceeded [`crate::Config::max_pages`].
+    Pages,
     /// Single `beginbfrange` entry span exceeded [`crate::Config::max_bfrange_span`].
     CmapRangeSpan,
     /// Total CMap translation entries for a font exceeded [`crate::Config::max_cmap_entries`].
     CmapEntries,
+    /// UTF-8 bytes in one ToUnicode destination.
+    CmapTargetBytes,
     /// XMP metadata packet size exceeded [`crate::Config::max_xmp_bytes`].
     XmpBytes,
     /// XMP XML element nesting depth exceeded [`crate::Config::max_xmp_depth`].
@@ -47,8 +51,10 @@ impl fmt::Display for LimitKind {
             Self::XrefSections => "max_xref_sections",
             Self::Objects => "max_objects",
             Self::IndirectionDepth => "max_indirection_depth",
+            Self::Pages => "max_pages",
             Self::PageTreeDepth => "max_page_tree_depth",
             Self::CmapRangeSpan => "max_bfrange_span",
+            Self::CmapTargetBytes => "cmap_target_bytes",
             Self::CmapEntries => "max_cmap_entries",
             Self::XmpBytes => "max_xmp_bytes",
             Self::XmpDepth => "max_xmp_depth",

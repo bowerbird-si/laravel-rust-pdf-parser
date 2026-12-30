@@ -9,6 +9,7 @@ use crate::cmap::ToUnicodeCMap;
 use crate::element::{Header, MetadataValue};
 use crate::encoding::{Encoding, decode_named_encoding, decode_win_ansi};
 use crate::lexer::{decode_name_entities, decode_utf16be_units, unescape_literal_string};
+use std::sync::Arc;
 
 /// PDF font subtype per ISO 32000-1 §9.6–§9.7.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,15 +93,15 @@ pub enum TextOperand {
 pub struct Font {
     name: String,
     subtype: FontSubtype,
-    header: Header,
+    header: Arc<Header>,
     encoding_name: Option<String>,
     encoding: Option<Encoding>,
-    cmap: Option<ToUnicodeCMap>,
+    cmap: Option<Arc<ToUnicodeCMap>>,
     custom_table: Option<HashMap<u32, String>>,
     has_descendant_fonts: bool,
     first_char: Option<u32>,
     last_char: Option<u32>,
-    widths: Vec<f64>,
+    widths: Arc<[f64]>,
 }
 
 impl Default for Font {
@@ -116,7 +117,7 @@ impl Font {
         Self {
             name: "[Unknown]".to_owned(),
             subtype: FontSubtype::Other(String::new()),
-            header: Header::new(),
+            header: Arc::new(Header::new()),
             encoding_name: None,
             encoding: None,
             cmap: None,
@@ -124,7 +125,7 @@ impl Font {
             has_descendant_fonts: false,
             first_char: None,
             last_char: None,
-            widths: Vec::new(),
+            widths: Arc::default(),
         }
     }
 
@@ -135,7 +136,7 @@ impl Font {
         header: Header,
         encoding_name: Option<String>,
         encoding: Option<Encoding>,
-        cmap: Option<ToUnicodeCMap>,
+        cmap: Option<Arc<ToUnicodeCMap>>,
         has_descendant_fonts: bool,
         widths: Vec<f64>,
     ) -> Self {
@@ -157,7 +158,7 @@ impl Font {
         Self {
             name,
             subtype,
-            header,
+            header: Arc::new(header),
             encoding_name,
             encoding,
             cmap,
@@ -165,7 +166,7 @@ impl Font {
             has_descendant_fonts,
             first_char,
             last_char,
-            widths,
+            widths: widths.into(),
         }
     }
 
