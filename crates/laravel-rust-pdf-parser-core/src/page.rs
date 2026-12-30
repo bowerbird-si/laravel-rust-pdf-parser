@@ -126,12 +126,15 @@ impl<'doc> Page<'doc> {
     /// PHP equivalent: `Page::getFont(string $id)`.
     #[must_use]
     pub fn get_font(&self, id: &str) -> Option<&'doc Font> {
+        self.shared_font(id).map(std::sync::Arc::as_ref)
+    }
+    fn shared_font(&self, id: &str) -> Option<&'doc std::sync::Arc<Font>> {
         let fonts = self.effective_font_refs();
         let key = fonts
             .lookup
             .get(id)
             .or_else(|| fonts.lookup.get(&clean_numeric_key(id)))?;
-        self.doc.get_font_by_id(*key)
+        self.doc.shared_font(*key)
     }
     /// Returns the page's XObjects indexed by exact resource name and numeric-cleaned fallback key.
     ///
@@ -326,7 +329,12 @@ impl<'doc> Page<'doc> {
                     && *obj.kind() == ObjectKind::FormXObject
                 {
                     crate::budget::charge(&mut visits, 1, 10000, crate::LimitKind::Forms)?;
-                    crate::budget::charge(&mut work.forms, 1, 100000, crate::LimitKind::Forms)?;
+                    crate::budget::charge(
+                        &mut work.forms,
+                        1,
+                        self.doc.config().max_forms(),
+                        crate::LimitKind::Forms,
+                    )?;
                     let bytes = obj.content().unwrap_or_default();
                     *remaining =
                         remaining
@@ -341,6 +349,12 @@ impl<'doc> Page<'doc> {
             }
         }
         let mut charge = |item: &crate::Element| {
+            crate::budget::charge(
+                &mut work.references,
+                1,
+                self.doc.config().max_content_references(),
+                crate::LimitKind::ContentReferences,
+            )?;
             let bytes = self
                 .doc
                 .resolve_object(item)
@@ -455,42 +469,42 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
     fn work(&self) -> &crate::budget::Extraction {
         self.work
     }
-    fn default_font(&self) -> Font {
+    fn default_font(&self) -> std::sync::Arc<Font> {
         let own = self.page.doc.resources(self.id, true);
         if let Some((_, id)) = own.pairs.first()
-            && let Some(font) = self.page.doc.get_font_by_id(*id)
+            && let Some(font) = self.page.doc.shared_font(*id)
         {
             return font.clone();
         }
         if self.use_page_fallback_fonts
             && let Some((_, id)) = self.page.effective_font_refs().pairs.first()
-            && let Some(font) = self.page.doc.get_font_by_id(*id)
+            && let Some(font) = self.page.doc.shared_font(*id)
         {
             return font.clone();
         }
         self.page
             .doc
-            .get_first_font()
+            .first_shared_font()
             .cloned()
-            .unwrap_or_else(Font::empty)
+            .unwrap_or_else(|| std::sync::Arc::new(Font::empty()))
     }
 
-    fn font_by_name(&self, name: &str) -> Option<Font> {
+    fn font_by_name(&self, name: &str) -> Option<std::sync::Arc<Font>> {
         let own = self.page.doc.resources(self.id, true);
         if let Some(id) = own
             .lookup
             .get(name)
             .or_else(|| own.lookup.get(&clean_numeric_key(name)))
         {
-            return self.page.doc.get_font_by_id(*id).cloned();
+            return self.page.doc.shared_font(*id).cloned();
         }
         if self.use_page_fallback_fonts {
-            return self.page.get_font(name).cloned();
+            return self.page.shared_font(name).cloned();
         }
         None
     }
 
-    fn all_fonts(&self) -> Vec<Font> {
+    fn all_fonts(&self) -> Vec<std::sync::Arc<Font>> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for id in self
@@ -503,7 +517,7 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
             .map(|(_, id)| *id)
         {
             if seen.insert(id)
-                && let Some(font) = self.page.doc.get_font_by_id(id)
+                && let Some(font) = self.page.doc.shared_font(id)
             {
                 out.push(font.clone());
             }
@@ -518,7 +532,7 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
                 .map(|(_, id)| *id)
             {
                 if seen.insert(id)
-                    && let Some(font) = self.page.doc.get_font_by_id(id)
+                    && let Some(font) = self.page.doc.shared_font(id)
                 {
                     out.push(font.clone());
                 }
@@ -543,7 +557,7 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
         if self.depth >= self.page.doc.config().max_indirection_depth().min(64) || !visited.insert(obj.id()) {
             return None;
         }
-        if !crate::budget::Extraction::add(&self.work.forms, 1, 100_000) {
+        if !crate::budget::Extraction::add(&self.work.forms, 1, self.work.form_limit()) {
             return None;
         }
         let text = self
@@ -585,4 +599,34 @@ fn resource_entries<T>(
         }
     }
     result
+}
+
+#[test]
+fn shared_font_selection() -> Result<(), crate::PdfError> {
+    let mut doc = Document::new();
+    let id = ObjectId::new(1, 0);
+    doc.set_objects(vec![
+        PdfObject::new(
+            id,
+            crate::Header::parse(b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>", 32)?,
+            None,
+        ),
+        PdfObject::new(
+            ObjectId::new(2, 0),
+            crate::Header::parse(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", 32)?,
+            None,
+        ),
+    ]);
+    doc.init()?;
+    let page = Page::new(&doc, id, 1, Default::default());
+    let resolver = PageResolver {
+        work: &crate::budget::Extraction::default(),
+        page: &page,
+        id,
+        use_page_fallback_fonts: true,
+        depth: 0,
+    };
+    let selected = resolver.font_by_name("F1");
+    assert!(selected.is_some_and(|font| std::sync::Arc::ptr_eq(&font, &resolver.default_font())));
+    Ok(())
 }

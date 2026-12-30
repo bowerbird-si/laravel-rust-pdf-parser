@@ -907,3 +907,56 @@ fn document_text_options() {
         assert_eq!(doc.get_text(None).unwrap(), "A\n\nA");
     }
 }
+
+#[test]
+fn page_work_options() {
+    let build = |data: &str| {
+        build_classic_pdf(&[
+ (1,"<< /Type /Catalog /Pages 2 0 R >>".into()),(2,"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into()),
+ (3,"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> /XObject << /X 8 0 R >> >> /Contents 4 0 R >>".into()),
+ (4,"[5 0 R]".into()),(5,format!("<< /Length {} >>\nstream\n{data}\nendstream",data.len())),
+ (6,"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into()),(7,"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into()),
+ (8,"<< /Type /XObject /Subtype /Form /Length 12 >>\nstream\nBT (A) Tj ET\nendstream".into())
+ ],&[("Root","1 0 R")])
+    };
+    for (data, cfg, expected) in [
+        (
+            "BT ET",
+            Config::new().with_max_content_references(1),
+            LimitKind::ContentReferences,
+        ),
+        (
+            "BT ET",
+            Config::new().with_max_scan_bytes(6),
+            LimitKind::ScanBytes,
+        ),
+        (
+            "BI /W 1 /H 1 ID x EI",
+            Config::new().with_max_inline_bytes(15),
+            LimitKind::InlineBytes,
+        ),
+        ("/X Do", Config::new().with_max_forms(1), LimitKind::Forms),
+        (
+            "BT /F1 10 Tf (\\001) Tj ET",
+            Config::new().with_max_page_tokens(7),
+            LimitKind::Values,
+        ),
+    ] {
+        let result = Parser::with_config(cfg)
+            .parse_content(&build(data))
+            .and_then(|d| d.get_text(None));
+        assert!(
+            matches!(result,Err(PdfError::LimitExceeded{kind,..}) if kind==expected),
+            "{expected:?}: {result:?}"
+        );
+    }
+    for data in [
+        "BI /W 1 /H 1 ID 012345678901234567890 EI BT (AB) Tj ET",
+        "/ReversedChars BMC /ReversedChars BMC BT (BA) Tj ET EMC EMC",
+    ] {
+        let d = Parser::with_config(Config::new().with_max_inline_bytes(30))
+            .parse_content(&build(data))
+            .unwrap();
+        assert_eq!(d.get_text(None).unwrap(), "AB\n\nAB");
+    }
+}

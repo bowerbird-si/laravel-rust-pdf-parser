@@ -19,7 +19,11 @@ Build a `Config` with chained `with_*` methods and pass it to `Parser::with_conf
 | `with_max_total_decoded_bytes(usize)` | `PDF_PARSER_MAX_TOTAL_DECODED_BYTES` | `134_217_728` (128 MiB) | Cumulative decoded byte cap across all streams in one document. |
 | `with_max_values(usize)` | `PDF_PARSER_MAX_VALUES` | `2_000_000` | Maximum parsed object values. |
 | `with_max_page_tokens(usize)` | `PDF_PARSER_MAX_PAGE_TOKENS` | `1_000_000` | Maximum content tokens per page. |
-| `with_max_total_tokens(usize)` | `PDF_PARSER_MAX_TOTAL_TOKENS` | `32_000_000` | Maximum content tokens per document text call. |
+| `with_max_total_tokens(usize)` | `PDF_PARSER_MAX_TOTAL_TOKENS` | `20_000_000` | Maximum content tokens per document text call. |
+| `with_max_content_references(usize)` | `PDF_PARSER_MAX_CONTENT_REFERENCES` | `1_000_000` | Maximum page content references. |
+| `with_max_scan_bytes(usize)` | `PDF_PARSER_MAX_SCAN_BYTES` | `268_435_456` | Maximum content bytes scanned. |
+| `with_max_inline_bytes(usize)` | `PDF_PARSER_MAX_INLINE_BYTES` | `33_554_432` | Maximum inline image header and unsuccessful search bytes. |
+| `with_max_forms(usize)` | `PDF_PARSER_MAX_FORMS` | `100_000` | Maximum form visits. |
 | `with_max_pages(usize)` | `PDF_PARSER_MAX_PAGES` | `100_000` | Maximum page count, including repeated page references. |
 | `with_max_input_bytes(usize)` | `PDF_PARSER_MAX_INPUT_BYTES` | `134_217_728` (128 MiB) | Maximum raw PDF input slice size. |
 | `with_max_nesting_depth(usize)` | `PDF_PARSER_MAX_NESTING_DEPTH` | `5000` | Maximum nesting depth for arrays `[...]` and dictionaries `<< ... >>`; deeper containers are skipped cleanly. |

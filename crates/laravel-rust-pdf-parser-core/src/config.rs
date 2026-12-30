@@ -78,6 +78,10 @@ pub struct Config {
     max_page_tree_depth: usize,
     max_values: usize,
     max_page_tokens: usize,
+    max_content_references: usize,
+    max_scan_bytes: usize,
+    max_inline_bytes: usize,
+    max_forms: usize,
     max_total_tokens: usize,
     max_pages: usize,
     max_bfrange_span: usize,
@@ -108,6 +112,10 @@ impl Config {
             ("max_page_tree_depth", self.max_page_tree_depth),
             ("max_values", self.max_values),
             ("max_page_tokens", self.max_page_tokens),
+            ("max_content_references", self.max_content_references),
+            ("max_scan_bytes", self.max_scan_bytes),
+            ("max_inline_bytes", self.max_inline_bytes),
+            ("max_forms", self.max_forms),
             ("max_total_tokens", self.max_total_tokens),
             ("max_pages", self.max_pages),
             ("max_bfrange_span", self.max_bfrange_span),
@@ -148,7 +156,11 @@ impl Config {
             max_page_tree_depth: DEFAULT_MAX_PAGE_TREE_DEPTH,
             max_values: 2_000_000,
             max_page_tokens: 1_000_000,
-            max_total_tokens: 32_000_000,
+            max_content_references: 1_000_000,
+            max_scan_bytes: 268_435_456,
+            max_inline_bytes: 33_554_432,
+            max_forms: 100_000,
+            max_total_tokens: 20_000_000,
             max_pages: DEFAULT_MAX_PAGES,
             max_bfrange_span: DEFAULT_MAX_BFRANGE_SPAN,
             max_cmap_entries: DEFAULT_MAX_CMAP_ENTRIES,
@@ -559,10 +571,66 @@ impl Config {
     pub fn max_total_tokens(&self) -> usize {
         self.max_total_tokens
     }
-    /// Sets the limit on content tokens per document text call (default 32_000_000).
+    /// Sets the limit on content tokens per document text call (default 20_000_000).
     #[must_use]
     pub fn with_max_total_tokens(mut self, limit: usize) -> Self {
         self.max_total_tokens = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on page content references.
+    #[must_use]
+    pub fn max_content_references(&self) -> usize {
+        self.max_content_references
+    }
+    /// Sets the limit on page content references.
+    #[must_use]
+    pub fn with_max_content_references(mut self, limit: usize) -> Self {
+        self.max_content_references = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on content bytes scanned.
+    #[must_use]
+    pub fn max_scan_bytes(&self) -> usize {
+        self.max_scan_bytes
+    }
+    /// Sets the limit on content bytes scanned.
+    #[must_use]
+    pub fn with_max_scan_bytes(mut self, limit: usize) -> Self {
+        self.max_scan_bytes = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on inline image header and unsuccessful search bytes.
+    #[must_use]
+    pub fn max_inline_bytes(&self) -> usize {
+        self.max_inline_bytes
+    }
+    /// Sets the limit on inline image header and unsuccessful search bytes.
+    #[must_use]
+    pub fn with_max_inline_bytes(mut self, limit: usize) -> Self {
+        self.max_inline_bytes = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the limit on form visits.
+    #[must_use]
+    pub fn max_forms(&self) -> usize {
+        self.max_forms
+    }
+    /// Sets the limit on form visits.
+    #[must_use]
+    pub fn with_max_forms(mut self, limit: usize) -> Self {
+        self.max_forms = limit;
         self
     }
 }

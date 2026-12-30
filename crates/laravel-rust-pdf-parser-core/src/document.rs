@@ -48,7 +48,7 @@ pub struct Document {
     objects: Vec<PdfObject>,
     object_index: HashMap<ObjectId, usize>,
     dictionary: BTreeMap<String, TypeIndex>,
-    fonts: HashMap<ObjectId, Font>,
+    fonts: HashMap<ObjectId, Arc<Font>>,
     resources: HashMap<(ObjectId, bool), PageFonts>,
     font_order: Vec<ObjectId>,
     encodings: HashMap<ObjectId, Arc<Encoding>>,
@@ -278,11 +278,11 @@ impl Document {
                 &mut targets,
             )?;
             self.font_order.push(id);
-            self.fonts.insert(id, font);
+            self.fonts.insert(id, Arc::new(font));
         }
         for (id, h) in inline {
             let font = self.build_font(&h, &mut maps, &mut widths_cache, &mut left, &mut targets)?;
-            self.fonts.insert(id, font);
+            self.fonts.insert(id, Arc::new(font));
         }
 
         Ok(())
@@ -492,7 +492,7 @@ impl Document {
     pub fn get_fonts(&self) -> Vec<(ObjectId, &Font)> {
         self.font_order
             .iter()
-            .filter_map(|&id| self.fonts.get(&id).map(|f| (id, f)))
+            .filter_map(|&id| self.fonts.get(&id).map(|f| (id, f.as_ref())))
             .collect()
     }
 
@@ -501,12 +501,18 @@ impl Document {
     /// PHP equivalent: `Document::getFirstFont()`.
     #[must_use]
     pub fn get_first_font(&self) -> Option<&Font> {
+        self.first_shared_font().map(Arc::as_ref)
+    }
+    pub(crate) fn first_shared_font(&self) -> Option<&Arc<Font>> {
         self.font_order.first().and_then(|id| self.fonts.get(id))
     }
 
     /// Looks up a parsed font by its indirect object ID.
     #[must_use]
     pub fn get_font_by_id(&self, id: ObjectId) -> Option<&Font> {
+        self.shared_font(id).map(Arc::as_ref)
+    }
+    pub(crate) fn shared_font(&self, id: ObjectId) -> Option<&Arc<Font>> {
         self.fonts.get(&id)
     }
 

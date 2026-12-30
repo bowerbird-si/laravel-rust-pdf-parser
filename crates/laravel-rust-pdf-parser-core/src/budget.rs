@@ -2,6 +2,7 @@ use crate::{LimitKind, PdfError};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkBudget {
     pub checked: std::collections::HashSet<usize>,
+    pub references: usize,
     pub forms: usize,
     pub seen: std::collections::HashSet<crate::element::ObjectId>,
 }
@@ -60,7 +61,7 @@ use std::cell::Cell;
 #[derive(Default)]
 pub(crate) struct Extraction {
     pub tokens: Cell<usize>,
-    page_limit: Option<usize>,
+    config: crate::Config,
     pub scanned: Cell<usize>,
     pub forms: Cell<usize>,
     pub bytes: Cell<usize>,
@@ -69,12 +70,21 @@ pub(crate) struct Extraction {
 impl Extraction {
     pub fn new(cfg: &crate::Config) -> Self {
         Self {
-            page_limit: Some(cfg.max_page_tokens()),
+            config: cfg.clone(),
             ..Self::default()
         }
     }
     pub fn limit(&self) -> usize {
-        self.page_limit.unwrap_or(1_000_000)
+        self.config.max_page_tokens()
+    }
+    pub fn scan_limit(&self) -> usize {
+        self.config.max_scan_bytes()
+    }
+    pub fn inline_limit(&self) -> usize {
+        self.config.max_inline_bytes()
+    }
+    pub fn form_limit(&self) -> usize {
+        self.config.max_forms()
     }
     pub fn finish(&self, s: String) -> Result<String, PdfError> {
         self.bytes.set(self.bytes.get().max(s.len()));
@@ -89,9 +99,9 @@ impl Extraction {
     pub fn check(&self) -> Result<(), PdfError> {
         for (used, limit, kind) in [
             (self.tokens.get(), self.limit(), LimitKind::Values),
-            (self.scanned.get(), 256 << 20, LimitKind::Values),
-            (self.forms.get(), 100_000, LimitKind::Forms),
-            (self.lookahead.get(), 32 << 20, LimitKind::Values),
+            (self.scanned.get(), self.scan_limit(), LimitKind::ScanBytes),
+            (self.forms.get(), self.form_limit(), LimitKind::Forms),
+            (self.lookahead.get(), self.inline_limit(), LimitKind::InlineBytes),
             (self.bytes.get(), 16 << 20, LimitKind::TextBytes),
         ] {
             if used > limit {

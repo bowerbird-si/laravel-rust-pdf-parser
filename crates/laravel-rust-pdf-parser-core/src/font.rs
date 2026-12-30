@@ -458,6 +458,11 @@ impl Font {
             }
         }
 
+        let spans = self
+            .cmap
+            .as_ref()
+            .map(|map| map.width_ranges())
+            .unwrap_or_default();
         let mut total = 0.0f64;
         let mut found_any = false;
 
@@ -466,7 +471,12 @@ impl Font {
             let code_opt = reverse
                 .get(s.as_str())
                 .copied()
-                .or_else(|| self.cmap.as_ref()?.reverse(ch))
+                .or_else(|| {
+                    let cp = u32::from(ch);
+                    let i = spans.partition_point(|(_, hi, _)| *hi < cp);
+                    let (lo, _, base) = spans.get(i)?;
+                    Some(base + cp.checked_sub(*lo)?)
+                })
                 .or_else(|| {
                     if self.custom_table.is_none() && self.cmap.is_none() {
                         let cp = u32::from(ch);
@@ -703,4 +713,18 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+#[test]
+fn range_widths() -> Result<(), crate::PdfError> {
+    let mut f = Font::empty();
+    f.first_char = Some(1);
+    f.last_char = Some(4);
+    f.widths = Arc::from([10., 20., 30., 40.]);
+    f.cmap = Some(Arc::new(ToUnicodeCMap::parse(
+        b"2 beginbfrange\n<01> <03> <0041>\n<04> <04> <0042>\nendbfrange",
+        &crate::Config::new(),
+    )?));
+    assert_eq!(f.calculate_text_width("ABC?"), (Some(80.), vec!["?".to_owned()]));
+    Ok(())
 }

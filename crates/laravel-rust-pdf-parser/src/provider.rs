@@ -42,6 +42,14 @@ pub struct PdfParserConfig {
     pub max_page_tokens: usize,
     /// Maximum number of content tokens per document text call.
     pub max_total_tokens: usize,
+    /// Maximum page content references.
+    pub max_content_references: usize,
+    /// Maximum content bytes scanned.
+    pub max_scan_bytes: usize,
+    /// Maximum inline image header and unsuccessful search bytes.
+    pub max_inline_bytes: usize,
+    /// Maximum form visits.
+    pub max_forms: usize,
     /// Maximum number of pages collected in a document.
     pub max_pages: usize,
     /// Maximum nested array/dictionary depth (`5000`).
@@ -68,6 +76,10 @@ impl Default for PdfParserConfig {
             max_values: Config::default().max_values(),
             max_page_tokens: Config::default().max_page_tokens(),
             max_total_tokens: Config::default().max_total_tokens(),
+            max_content_references: Config::default().max_content_references(),
+            max_scan_bytes: Config::default().max_scan_bytes(),
+            max_inline_bytes: Config::default().max_inline_bytes(),
+            max_forms: Config::default().max_forms(),
             max_pages: DEFAULT_MAX_PAGES,
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
             data_tm_font_info: false,
@@ -92,6 +104,10 @@ impl PdfParserConfig {
             .with_max_values(self.max_values)
             .with_max_page_tokens(self.max_page_tokens)
             .with_max_total_tokens(self.max_total_tokens)
+            .with_max_content_references(self.max_content_references)
+            .with_max_scan_bytes(self.max_scan_bytes)
+            .with_max_inline_bytes(self.max_inline_bytes)
+            .with_max_forms(self.max_forms)
             .with_max_pages(self.max_pages)
             .with_max_nesting_depth(self.max_nesting_depth)
             .with_data_tm_font_info(self.data_tm_font_info)
@@ -143,6 +159,18 @@ impl ServiceProvider for PdfParserServiceProvider {
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_TOTAL_TOKENS") {
             section.max_total_tokens = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_CONTENT_REFERENCES") {
+            section.max_content_references = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_SCAN_BYTES") {
+            section.max_scan_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_INLINE_BYTES") {
+            section.max_inline_bytes = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_FORMS") {
+            section.max_forms = v;
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_PAGES") {
             section.max_pages = v;

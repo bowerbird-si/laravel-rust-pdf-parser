@@ -23,49 +23,25 @@ pub struct ToUnicodeCMap {
 impl ToUnicodeCMap {
     // Higher source indices take precedence between successive endpoints.
     fn normalize_ranges(&mut self) {
-        let src = &self.ranges;
-        if src.windows(2).all(|pair| pair[0].1 < pair[1].0) {
-            return;
-        }
-        let mut events = Vec::with_capacity(src.len() * 2);
-        for (i, (lo, hi, _)) in src.iter().enumerate() {
-            events.push((u64::from(*lo), Some(i)));
-            events.push((u64::from(*hi) + 1, None));
-        }
-        events.sort_unstable();
-        let mut active = std::collections::BinaryHeap::new();
-        let mut out = Vec::with_capacity(src.len());
-        for pair in events.windows(2) {
-            let (at, index) = pair[0];
-            if let Some(i) = index {
-                active.push(i)
+        self.ranges = normalize(std::mem::take(&mut self.ranges), |units, delta| {
+            let mut base = units.clone();
+            if let Some(last) = base.last_mut() {
+                *last = last.wrapping_add(u16::try_from(delta & 65535).unwrap_or_default());
             }
-            if at == pair[1].0 {
-                continue;
-            }
-            while active.peek().is_some_and(|&i| u64::from(src[i].1) < at) {
-                active.pop();
-            }
-            if let Some(&i) = active.peek() {
-                let (start, _, units) = &src[i];
-                let lo = u32::try_from(at).unwrap_or(u32::MAX);
-                let hi = u32::try_from(pair[1].0 - 1).unwrap_or(u32::MAX);
-                let mut base = units.clone();
-                if let Some(last) = base.last_mut() {
-                    *last = last.wrapping_add(u16::try_from((lo - start) & 65535).unwrap_or_default());
-                }
-                out.push((lo, hi, base));
-            }
-        }
-        self.ranges = out;
-    }
-
-    pub(crate) fn reverse(&self, ch: char) -> Option<u32> {
-        self.ranges.iter().rev().find_map(|(lo, hi, units)| {
-            let [unit] = units.as_slice() else { return None };
-            let offset = u32::from(ch).checked_sub(u32::from(*unit))?;
-            (offset <= hi - lo).then(|| lo + offset)
+            base
         })
+    }
+    pub(crate) fn width_ranges(&self) -> Vec<(u32, u32, u32)> {
+        let spans = self
+            .ranges
+            .iter()
+            .filter_map(|(lo, hi, units)| {
+                let [unit] = units.as_slice() else { return None };
+                let start = u32::from(*unit);
+                Some((start, start + (hi - lo), *lo))
+            })
+            .collect();
+        normalize(spans, |base, delta| base + delta)
     }
     /// Resolves an explicit mapping or a sequential range without expanding the range.
     #[must_use]
@@ -463,4 +439,38 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn normalize<T>(src: Vec<(u32, u32, T)>, offset: impl Fn(&T, u32) -> T) -> Vec<(u32, u32, T)> {
+    if src.windows(2).all(|pair| pair[0].1 < pair[1].0) {
+        return src;
+    }
+    let mut events = Vec::with_capacity(src.len() * 2);
+    for (i, (lo, hi, _)) in src.iter().enumerate() {
+        events.push((u64::from(*lo), Some(i)));
+        events.push((u64::from(*hi) + 1, None));
+    }
+    events.sort_unstable();
+    let mut active = std::collections::BinaryHeap::new();
+    let mut out = Vec::with_capacity(src.len());
+    for pair in events.windows(2) {
+        let (at, index) = pair[0];
+        if let Some(i) = index {
+            active.push(i)
+        }
+        if at == pair[1].0 {
+            continue;
+        }
+        while active.peek().is_some_and(|&i| u64::from(src[i].1) < at) {
+            active.pop();
+        }
+        if let Some(&i) = active.peek() {
+            let (start, _, units) = &src[i];
+            let lo = u32::try_from(at).unwrap_or(u32::MAX);
+            let hi = u32::try_from(pair[1].0 - 1).unwrap_or(u32::MAX);
+            let base = offset(units, lo - start);
+            out.push((lo, hi, base));
+        }
+    }
+    out
 }

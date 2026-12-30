@@ -107,7 +107,7 @@ pub(crate) fn extract_configured_commands(
     Ok(cmds)
 }
 fn tokenize(stream: &[u8], work: &Extraction, keep_all: bool) -> Vec<ContentCommand> {
-    if !Extraction::add(&work.scanned, stream.len(), 256 << 20)
+    if !Extraction::add(&work.scanned, stream.len(), work.scan_limit())
         || stream.is_empty()
         || is_binary_content_stream(stream)
     {
@@ -218,7 +218,7 @@ fn tokenize(stream: &[u8], work: &Extraction, keep_all: bool) -> Vec<ContentComm
 
                 if tok == b"BI" {
                     let (end, read) = try_skip_inline_image(stream, pos);
-                    if !Extraction::add(&work.lookahead, read, 32 << 20) {
+                    if !Extraction::add(&work.lookahead, read, work.inline_limit()) {
                         return Vec::new();
                     }
                     if let Some(after_ei) = end {
@@ -310,9 +310,9 @@ pub fn filter_text_commands(raw: &[ContentCommand]) -> Vec<ContentCommand> {
 /// content-stream text extraction.
 pub(crate) trait ContentResolver {
     fn work(&self) -> &Extraction;
-    fn default_font(&self) -> Font;
-    fn font_by_name(&self, name: &str) -> Option<Font>;
-    fn all_fonts(&self) -> Vec<Font>;
+    fn default_font(&self) -> std::sync::Arc<Font>;
+    fn font_by_name(&self, name: &str) -> Option<std::sync::Arc<Font>>;
+    fn all_fonts(&self) -> Vec<std::sync::Arc<Font>>;
     fn extract_form_xobject(
         &self,
         name: &str,
@@ -366,13 +366,12 @@ fn extract_commands(
             factor_x: f64,
             factor_y: f64,
         },
-        ReversedChars {
-            saved_out: Vec<String>,
-        },
+        ReversedChars,
     }
 
     let mut actual = Vec::<usize>::new();
     let mut reversed = 0usize;
+    let mut reverse_from = 0;
     let mut mc_stack: Vec<McFrame> = Vec::new();
     let mut output: Vec<String> = Vec::new();
 
@@ -456,9 +455,11 @@ fn extract_commands(
                     _ => None,
                 }) == Some("ReversedChars");
                 if is_reversed {
-                    let saved = std::mem::take(&mut output);
+                    if reversed == 0 {
+                        reverse_from = output.len();
+                    }
                     reversed += 1;
-                    mc_stack.push(McFrame::ReversedChars { saved_out: saved });
+                    mc_stack.push(McFrame::ReversedChars);
                 } else {
                     mc_stack.push(McFrame::Other);
                 }
@@ -488,17 +489,17 @@ fn extract_commands(
                                 in_rev,
                             );
                         }
-                        McFrame::ReversedChars { mut saved_out } => {
+                        McFrame::ReversedChars => {
                             reversed -= 1;
-                            for frag in output.drain(..) {
+                            for frag in output.iter_mut().skip(reverse_from) {
                                 // Preserve leading positional whitespace, reverse the text body.
                                 let trimmed_start = frag.trim_start_matches(['\n', '\t', ' ']);
                                 let prefix_len = frag.len() - trimmed_start.len();
                                 let prefix = &frag[..prefix_len];
                                 let body_rev: String = trimmed_start.chars().rev().collect();
-                                saved_out.push(format!("{prefix}{body_rev}"));
+                                *frag = format!("{prefix}{body_rev}");
                             }
-                            output = saved_out;
+                            reverse_from = output.len();
                         }
                     }
                 }
@@ -552,6 +553,13 @@ fn extract_commands(
                 // Alternate-font retry on NUL / ASCII control chars (SPEC §3.7).
                 if contains_disallowed_control_chars(&decoded) {
                     for alt_font in all_fonts.iter().take(16) {
+                        if std::sync::Arc::ptr_eq(alt_font, &current_font) {
+                            continue;
+                        }
+                        let work = resolver.work();
+                        if !Extraction::add(&work.tokens, 1, work.limit()) {
+                            return Vec::new();
+                        }
                         let candidate = alt_font.decode_counted(
                             &text_ops,
                             factor_x,
@@ -1172,7 +1180,7 @@ fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> (Option<usize>, usiz
                 .get(scan + 2)
                 .is_none_or(|&b| is_pdf_whitespace(b) || is_pdf_delimiter(b))
         {
-            return (Some(scan + 2), scan + 2 - after_bi);
+            return (Some(scan + 2), data_start - after_bi);
         }
         scan += 1;
     }
@@ -1230,7 +1238,7 @@ fn inline_image_reads() {
     let data = img.repeat(10000) + "BT ET";
     let work = Extraction::default();
     assert_eq!(tokenize(data.as_bytes(), &work, true).len(), 2);
-    assert_eq!(work.lookahead.get(), (img.len() - 3) * 10000);
+    assert_eq!(work.lookahead.get(), " /W 1 /H 1 ID ".len() * 10000);
     work.lookahead.set((32 << 20) - 1);
     tokenize(img.as_bytes(), &work, true);
     assert!(work.check().is_err());
