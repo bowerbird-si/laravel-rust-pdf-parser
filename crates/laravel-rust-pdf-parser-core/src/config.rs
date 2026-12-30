@@ -13,7 +13,7 @@ pub const DEFAULT_MAX_NESTING_DEPTH: usize = 5000;
 /// Default maximum cross-reference entries per document.
 pub const DEFAULT_MAX_XREF_ENTRIES: usize = 1_000_000;
 /// Default maximum indirect objects per document (including compressed object streams).
-pub const DEFAULT_MAX_OBJECTS: usize = 200_000;
+pub const DEFAULT_MAX_OBJECTS: usize = 150_000;
 /// Default maximum `/Prev` cross-reference section chain hops.
 pub const DEFAULT_MAX_XREF_SECTIONS: usize = 1024;
 /// Default maximum indirect reference resolution hops.
@@ -160,7 +160,7 @@ impl Config {
             max_xref_sections: DEFAULT_MAX_XREF_SECTIONS,
             max_indirection_depth: DEFAULT_MAX_INDIRECTION_DEPTH,
             max_page_tree_depth: DEFAULT_MAX_PAGE_TREE_DEPTH,
-            max_values: 1_750_000,
+            max_values: 700_000,
             max_page_tokens: 1_000_000,
             max_content_references: 1_000_000,
             max_text_decode_bytes: 128 << 20,
@@ -169,7 +169,7 @@ impl Config {
             max_scan_bytes: 268_435_456,
             max_inline_bytes: 33_554_432,
             max_forms: 100_000,
-            max_total_tokens: 20_000_000,
+            max_total_tokens: 14_000_000,
             max_pages: DEFAULT_MAX_PAGES,
             max_bfrange_span: DEFAULT_MAX_BFRANGE_SPAN,
             max_cmap_entries: DEFAULT_MAX_CMAP_ENTRIES,
@@ -281,7 +281,7 @@ impl Config {
         self
     }
 
-    /// Maximum cumulative decoded bytes across all streams in one document.
+    /// Maximum cumulative decoded bytes including names resolved in filter arrays.
     ///
     /// Defaults to 128 MiB.
     #[must_use]
@@ -415,7 +415,7 @@ impl Config {
         self.max_objects
     }
 
-    /// Sets [`Self::max_objects`] (default 200,000).
+    /// Sets [`Self::max_objects`] (default 150,000).
     #[must_use]
     pub fn with_max_objects(mut self, limit: usize) -> Self {
         self.max_objects = limit;
@@ -552,7 +552,7 @@ impl Config {
     pub fn max_values(&self) -> usize {
         self.max_values
     }
-    /// Sets the limit on parsed object values (default 1_750_000).
+    /// Sets the limit on parsed object values (default 700_000).
     #[must_use]
     pub fn with_max_values(mut self, limit: usize) -> Self {
         self.max_values = limit;
@@ -580,7 +580,7 @@ impl Config {
     pub fn max_total_tokens(&self) -> usize {
         self.max_total_tokens
     }
-    /// Sets the limit on content tokens per document text call (default 20_000_000).
+    /// Sets the limit on content tokens per document text call (default 14_000_000).
     #[must_use]
     pub fn with_max_total_tokens(mut self, limit: usize) -> Self {
         self.max_total_tokens = limit;

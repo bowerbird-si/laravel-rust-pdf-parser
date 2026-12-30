@@ -37,9 +37,9 @@ For uploads, run parsing and extraction in a worker process with a memory limit 
 
 ## Work limits
 
-Parser configuration requires positive limits. The defaults allow 32 MiB per stream and 128 MiB of decoded data per document. PHP defaults to unlimited decoding. The defaults allow 1,750,000 object values (`with_max_values`), 1,000,000 content tokens per page (`with_max_page_tokens`) and 20,000,000 per document text call (`with_max_total_tokens`). Text extraction skips discarded path coordinates. Each alternate font tried costs one token. A dictionary entry counts once for its value, and each container counts once when opened.
+Parser configuration requires positive limits. The defaults allow 32 MiB per stream and 128 MiB of decoded data per document. PHP defaults to unlimited decoding. The defaults allow 700,000 object values (`with_max_values`), 1,000,000 content tokens per page (`with_max_page_tokens`) and 14,000,000 per document text call (`with_max_total_tokens`). Text extraction skips discarded path coordinates. Each alternate font tried costs one token. A dictionary entry counts once for its value, and each container counts once when opened.
 
-The parser accepts up to 200,000 indirect objects and counts 256 MiB of cross-reference scans per document. Text decoding counts input and output together across pages and font choices. The default is 128 MiB per extraction call (`with_max_text_decode_bytes`).
+The parser accepts up to 150,000 indirect objects and counts 256 MiB of cross-reference scans per document. Text decoding counts input and output together across pages and font choices. The default is 128 MiB per extraction call (`with_max_text_decode_bytes`).
 
 Page discovery counts up to 1,000,000 content references across pages (`with_max_content_references`). Each text call allows 256 MiB of content scans (`with_max_scan_bytes`), 32 MiB for inline image headers and unsuccessful searches (`with_max_inline_bytes`) and 100,000 form visits (`with_max_forms`). A complete inline image contributes its payload only to the scan count. The font helpers return a limit error for decoded text over 16 MiB. The document text limit is 16 MiB per call. Page discovery checks up to 10,000 new forms per page and the configured form limit overall. Page order is cached. Later calls have independent extraction counters.
 

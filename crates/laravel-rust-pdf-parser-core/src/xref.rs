@@ -202,11 +202,21 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
                     None => length.as_usize(),
                 };
                 let trimmed_slice = slice_stream_by_length(raw_slice, length_hint);
-                let names =
-                    || Arc::<[String]>::from(extract_filter_names(&item.header, &resolve_staged_element));
+                let mut names = || {
+                    extract_filter_names(
+                        &item.header,
+                        &resolve_staged_element,
+                        config,
+                        &mut total_decoded_bytes,
+                    )
+                    .map(Arc::<[String]>::from)
+                };
                 let filters = match item.header.get("Filter").as_xref() {
-                    Some(id) => filter_cache.entry(id).or_insert_with(names).clone(),
-                    None => names(),
+                    Some(id) => match filter_cache.entry(id) {
+                        std::collections::hash_map::Entry::Occupied(e) => Arc::clone(e.get()),
+                        std::collections::hash_map::Entry::Vacant(e) => Arc::clone(e.insert(names()?)),
+                    },
+                    None => names()?,
                 };
                 let mut params = || extract_decode_parms(&item.header, &resolve_staged_element, &mut dicts);
                 let decode_parms = match item.header.get("DecodeParms").as_xref() {
@@ -568,7 +578,7 @@ fn parse_xref_stream_section(
     let trimmed = slice_stream_by_length(raw_slice, length_hint);
 
     let no_resolve = |_: ObjectId| None;
-    let filters = extract_filter_names(&header, &no_resolve);
+    let filters = extract_filter_names(&header, &no_resolve, config, total_decoded_bytes)?;
     let parms = extract_decode_parms(&header, &no_resolve, &mut HashMap::new());
 
     // XRef streams must decode strictly (corrupt predictor or stream is an XRef error).
@@ -830,16 +840,34 @@ fn resolved_dict<'a>(el: &'a Element, resolve: &Resolver<'a>) -> Option<&'a Head
         el.as_dict()
     }
 }
-fn extract_filter_names<'a>(header: &'a Header, resolve: &Resolver<'a>) -> Vec<String> {
+fn extract_filter_names<'a>(
+    header: &'a Header,
+    resolve: &Resolver<'a>,
+    config: &Config,
+    total: &mut usize,
+) -> Result<Vec<String>, PdfError> {
+    let mut names = Vec::new();
     match resolved_value(header.get("Filter"), resolve) {
-        Some(Element::Name(name)) => vec![name.clone()],
-        Some(Element::Array(items)) => items
-            .iter()
-            .take(65)
-            .filter_map(|v| resolved_value(v, resolve)?.as_name().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
+        Some(Element::Name(name)) => names.push(name.clone()),
+        Some(Element::Array(items)) => {
+            for item in items.iter().take(65) {
+                if let Some(name) = resolved_value(item, resolve).and_then(Element::as_name) {
+                    if item.as_xref().is_some() {
+                        *total = total.saturating_add(name.len());
+                        if *total > config.max_total_decoded_bytes() {
+                            return Err(PdfError::LimitExceeded {
+                                kind: LimitKind::TotalDecodedBytes,
+                                limit: config.max_total_decoded_bytes(),
+                            });
+                        }
+                    }
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        _ => {}
     }
+    Ok(names)
 }
 fn extract_decode_parms<'a>(
     header: &'a Header,
@@ -1165,7 +1193,7 @@ fn object_stream_order() {
     let owners = HashMap::from([(ObjectId::new(5, 0), (1, 0)), (ObjectId::new(6, 0), (1, 1))]);
     assert!(
         expand_obj_stm(
-            &mut lexer::ValueCounter::new(1_750_000),
+            &mut lexer::ValueCounter::new(700_000),
             ObjectId::new(1, 0),
             &header,
             b"5 0 6 0 << /A 1 >>",

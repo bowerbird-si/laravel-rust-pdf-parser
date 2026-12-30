@@ -24,6 +24,8 @@
         "flate_chain_ascii85.pdf",
         "flate_content.pdf",
         "font_fallback_control.pdf",
+        "font_resource_typed.pdf",
+        "font_resource_untyped.pdf",
         "font_widths.pdf",
         "inline_image.pdf",
         "leading_junk.pdf",
@@ -50,7 +52,7 @@
     ],
     "files": {
         "config_errors.json": 17,
-        "document.json": 20,
+        "document.json": 22,
         "filters.json": 31,
         "fonts_encodings.json": 23,
         "layout_tm.json": 11,
@@ -58,5 +60,5 @@
         "page_text.json": 12,
         "xref_objects.json": 25
     },
-    "total_cases": 144
+    "total_cases": 146
 }

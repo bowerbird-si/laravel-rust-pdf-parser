@@ -1062,3 +1062,65 @@ fn shared_stream_filters() {
     assert_eq!(a.remaining_filters(), ["DCTDecode"]);
     assert!(std::ptr::eq(a.remaining_filters(), b.remaining_filters()));
 }
+
+#[test]
+fn filter_array_entries() {
+    let stream = "<< /Length 1 /Filter [6 0 R] >>\nstream\nx\nendstream";
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Parent 2 0 R >>".into()),
+            (4, stream.into()),
+            (5, stream.into()),
+            (6, "/DCTDecode".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let parse =
+        |limit| Parser::with_config(Config::new().with_max_total_decoded_bytes(limit)).parse_content(&pdf);
+    let doc = parse(18).unwrap();
+    assert_eq!(
+        doc.get_object_by_id_str("4_0").unwrap().remaining_filters(),
+        ["DCTDecode"]
+    );
+    assert!(matches!(
+        parse(17),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::TotalDecodedBytes,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn shared_compressed_content() {
+    let raw = b"BT (sample) Tj ET";
+    let compressed = zlib_compress(raw);
+    let hex = compressed.iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write;
+        write!(s, "{b:02x}").unwrap();
+        s
+    });
+    let page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>";
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into()),
+            (3, page.into()),
+            (4, page.into()),
+            (
+                5,
+                format!(
+                    "<< /Length {} /Filter [/ASCIIHexDecode /FlateDecode] >>\nstream\n{hex}>\nendstream",
+                    hex.len() + 1
+                ),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let doc = Parser::with_config(Config::new().with_max_total_decoded_bytes(raw.len() + compressed.len()))
+        .parse_content(&pdf)
+        .unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "sample\n\nsample");
+}

@@ -2,6 +2,18 @@
     "group": "document",
     "cases": [
         {
+            "id": "document-font-resource-typed",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "font_resource_typed.pdf" }
+        },
+        {
+            "id": "document-font-resource-untyped",
+            "ability": "document.get_text",
+            "op": "document.get_text",
+            "input": { "pdf": "font_resource_untyped.pdf" }
+        },
+        {
             "id": "document-text-simple-hello",
             "ability": "document.get_text",
             "op": "document.get_text",

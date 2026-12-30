@@ -822,6 +822,17 @@ XML;
         5 => pdfStream([], 'BT (With DCT Image) Tj ET'),
     ], ['Root' => '1 0 R']);
 
+    foreach (['typed' => '/Type /Font', 'untyped' => ''] as $name => $type) {
+        $pdfs["font_resource_{$name}.pdf"] = buildClassicPdf([
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            3 => '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 4 0 R >> >> /Contents 5 0 R >>',
+            4 => "<< {$type} /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+            5 => pdfStream([], 'BT /F1 12 Tf (A) Tj /F2 12 Tf (A) Tj ET'),
+            6 => pdfStream([], "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n<41> <005A>\nendbfchar"),
+        ], ['Root' => '1 0 R']);
+    }
+
     ksort($pdfs);
     return $pdfs;
 }

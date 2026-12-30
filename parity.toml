@@ -24,12 +24,12 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 144
+count = 146
 source = "self"
 
 [parity]
 level = "full"
-verified = 2026-12-15
+verified = 2026-12-30
 
 # Shared 71-row ability matrix covering 100% of smalot/pdfparser v2.15.0 public API.
 
@@ -340,6 +340,8 @@ upstream = "Document::getText(?int $pageLimit = null): string"
 status = "covered"
 core = true
 tests = [
+    "conformance/cases/document.json#document-font-resource-typed",
+    "conformance/cases/document.json#document-font-resource-untyped",
     "conformance/cases/document.json#document-text-simple-hello",
     "conformance/cases/document.json#document-text-multipage-all",
     "conformance/cases/document.json#document-text-multipage-limit-1",
