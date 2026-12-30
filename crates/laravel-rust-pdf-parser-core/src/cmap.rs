@@ -17,9 +17,35 @@ pub struct ToUnicodeCMap {
     pub to_bytes: usize,
     /// Mapping from big-endian integer character code to decoded UTF-8 text.
     pub table: HashMap<u32, String>,
+    ranges: Vec<(u32, u32, Vec<u16>)>,
 }
 
 impl ToUnicodeCMap {
+    pub(crate) fn reverse(&self, ch: char) -> Option<u32> {
+        self.ranges.iter().rev().find_map(|(lo, hi, units)| {
+            let [unit] = units.as_slice() else { return None };
+            let offset = u32::from(ch).checked_sub(u32::from(*unit))?;
+            (offset <= hi - lo).then(|| lo + offset)
+        })
+    }
+    /// Resolves an explicit mapping or a sequential range without expanding the range.
+    #[must_use]
+    pub fn lookup(&self, code: u32) -> Option<String> {
+        if let Some(s) = self.table.get(&code) {
+            return Some(s.clone());
+        }
+        let (lo, _, units) = self
+            .ranges
+            .iter()
+            .rev()
+            .find(|(lo, hi, _)| (*lo..=*hi).contains(&code))?;
+        let mut out = units.clone();
+        if let Some(v) = out.last_mut() {
+            *v = v.wrapping_add(u16::try_from((code - lo) & 65535).ok()?);
+        }
+        Some(units_to_string(&out))
+    }
+
     /// Parses a `ToUnicode` CMap stream while enforcing `config.max_bfrange_span()` and
     /// `config.max_cmap_entries()`.
     pub fn parse(input: &[u8], config: &Config) -> Result<Self, PdfError> {
@@ -30,46 +56,55 @@ impl ToUnicodeCMap {
             from_bytes: 1,
             to_bytes: 1,
             table: HashMap::new(),
+            ranges: vec![],
         };
         let mut mappings = 0usize;
         let mut saw_codespace = false;
         let mut saw_bfchar_width = false;
 
-        let tokens = tokenize_cmap(input);
-        let mut i = 0usize;
+        let mut source = tokenize_cmap(input);
+        let mut tokens: std::collections::VecDeque<_> = source.by_ref().take(3).collect();
+        let mut advance = |queue: &mut std::collections::VecDeque<_>, count: usize| {
+            for _ in 0..count {
+                queue.pop_front();
+                if let Some(token) = source.next() {
+                    queue.push_back(token);
+                }
+            }
+        };
 
-        while i < tokens.len() {
-            match tokens[i] {
+        while !tokens.is_empty() {
+            match tokens[0] {
                 CMapToken::Keyword(b"begincodespacerange") => {
-                    i += 1;
-                    while i < tokens.len() {
-                        if matches!(tokens[i], CMapToken::Keyword(b"endcodespacerange")) {
-                            i += 1;
+                    advance(&mut tokens, 1);
+                    while !tokens.is_empty() {
+                        if matches!(tokens[0], CMapToken::Keyword(b"endcodespacerange")) {
+                            advance(&mut tokens, 1);
                             break;
                         }
                         if let (Some(CMapToken::Hex(from_hex)), Some(CMapToken::Hex(to_hex))) =
-                            (tokens.get(i), tokens.get(i + 1))
+                            (tokens.front(), tokens.get(1))
                         {
                             if !saw_codespace {
                                 cmap.from_bytes = (hex_digit_count(from_hex) / 2).max(1);
                                 cmap.to_bytes = (hex_digit_count(to_hex) / 2).max(1);
                                 saw_codespace = true;
                             }
-                            i += 2;
+                            advance(&mut tokens, 2);
                         } else {
-                            i += 1;
+                            advance(&mut tokens, 1);
                         }
                     }
                 }
                 CMapToken::Keyword(b"beginbfchar") => {
-                    i += 1;
-                    while i < tokens.len() {
-                        if matches!(tokens[i], CMapToken::Keyword(b"endbfchar")) {
-                            i += 1;
+                    advance(&mut tokens, 1);
+                    while !tokens.is_empty() {
+                        if matches!(tokens[0], CMapToken::Keyword(b"endbfchar")) {
+                            advance(&mut tokens, 1);
                             break;
                         }
                         if let (Some(CMapToken::Hex(src_hex)), Some(CMapToken::Hex(dst_hex))) =
-                            (tokens.get(i), tokens.get(i + 1))
+                            (tokens.front(), tokens.get(1))
                         {
                             if !saw_bfchar_width {
                                 let w = (hex_digit_count(src_hex) / 2).max(1);
@@ -80,35 +115,35 @@ impl ToUnicodeCMap {
                                 let dst_str = decode_cmap_target(dst_hex);
                                 insert_bounded(&mut mappings, &mut cmap.table, src_code, dst_str, config)?;
                             }
-                            i += 2;
+                            advance(&mut tokens, 2);
                         } else {
-                            i += 1;
+                            advance(&mut tokens, 1);
                         }
                     }
                 }
                 CMapToken::Keyword(b"beginbfrange") => {
-                    i += 1;
-                    while i < tokens.len() {
-                        if matches!(tokens[i], CMapToken::Keyword(b"endbfrange")) {
-                            i += 1;
+                    advance(&mut tokens, 1);
+                    while !tokens.is_empty() {
+                        if matches!(tokens[0], CMapToken::Keyword(b"endbfrange")) {
+                            advance(&mut tokens, 1);
                             break;
                         }
                         let (Some(CMapToken::Hex(from_hex)), Some(CMapToken::Hex(to_hex))) =
-                            (tokens.get(i), tokens.get(i + 1))
+                            (tokens.front(), tokens.get(1))
                         else {
-                            i += 1;
+                            advance(&mut tokens, 1);
                             continue;
                         };
                         let Some(start) = parse_hex_u32(from_hex) else {
-                            i += 2;
+                            advance(&mut tokens, 2);
                             continue;
                         };
                         let Some(end) = parse_hex_u32(to_hex) else {
-                            i += 2;
+                            advance(&mut tokens, 2);
                             continue;
                         };
                         if end < start {
-                            i += 3;
+                            advance(&mut tokens, 3);
                             continue;
                         }
                         let span_u64 = u64::from(end) - u64::from(start) + 1;
@@ -119,27 +154,31 @@ impl ToUnicodeCMap {
                             });
                         }
 
-                        match tokens.get(i + 2) {
+                        match tokens.get(2) {
                             Some(CMapToken::Hex(dst_start_hex)) => {
-                                let mut units = parse_utf16_units(dst_start_hex);
-                                for offset in 0..span_u64 {
-                                    #[allow(clippy::cast_possible_truncation)]
-                                    let code = start.wrapping_add(offset as u32);
-                                    let text = units_to_string(&units);
-                                    insert_bounded(&mut mappings, &mut cmap.table, code, text, config)?;
-                                    if let Some(last) = units.last_mut() {
-                                        *last = last.wrapping_add(1);
-                                    }
+                                let units = parse_utf16_units(dst_start_hex);
+                                if units.len() > 128 {
+                                    return Err(PdfError::LimitExceeded {
+                                        kind: LimitKind::CmapTargetBytes,
+                                        limit: 256,
+                                    });
                                 }
-                                i += 3;
+                                crate::budget::charge(
+                                    &mut mappings,
+                                    1,
+                                    config.max_cmap_entries(),
+                                    LimitKind::CmapEntries,
+                                )?;
+                                cmap.ranges.push((start, end, units));
+                                advance(&mut tokens, 3);
                             }
                             Some(CMapToken::ArrayStart) => {
-                                i += 3;
+                                advance(&mut tokens, 3);
                                 let mut offset = 0u64;
-                                while i < tokens.len() {
-                                    match tokens[i] {
+                                while !tokens.is_empty() {
+                                    match tokens[0] {
                                         CMapToken::ArrayEnd => {
-                                            i += 1;
+                                            advance(&mut tokens, 1);
                                             break;
                                         }
                                         CMapToken::Hex(dst_hex) => {
@@ -156,22 +195,22 @@ impl ToUnicodeCMap {
                                                 )?;
                                                 offset += 1;
                                             }
-                                            i += 1;
+                                            advance(&mut tokens, 1);
                                         }
                                         _ => {
-                                            i += 1;
+                                            advance(&mut tokens, 1);
                                         }
                                     }
                                 }
                             }
                             _ => {
-                                i += 2;
+                                advance(&mut tokens, 2);
                             }
                         }
                     }
                 }
                 _ => {
-                    i += 1;
+                    advance(&mut tokens, 1);
                 }
             }
         }
@@ -212,90 +251,89 @@ enum CMapToken<'a> {
     ArrayEnd,
 }
 
-fn tokenize_cmap(input: &[u8]) -> Vec<CMapToken<'_>> {
-    let mut tokens = Vec::new();
+fn tokenize_cmap(input: &[u8]) -> impl Iterator<Item = CMapToken<'_>> {
     let mut pos = 0usize;
 
-    while pos < input.len() {
-        let b = input[pos];
-        if is_pdf_whitespace(b) {
-            pos += 1;
-            continue;
-        }
-        if b == b'%' {
-            pos += 1;
-            while pos < input.len() && input[pos] != b'\n' && input[pos] != b'\r' {
+    std::iter::from_fn(move || {
+        while pos < input.len() {
+            let b = input[pos];
+            if is_pdf_whitespace(b) {
                 pos += 1;
+                continue;
             }
-            continue;
-        }
-        if b == b'<' {
-            let start = pos + 1;
-            pos = start;
-            while pos < input.len() && input[pos] != b'>' {
+            if b == b'%' {
                 pos += 1;
-            }
-            tokens.push(CMapToken::Hex(&input[start..pos]));
-            if pos < input.len() {
-                pos += 1;
-            }
-            continue;
-        }
-        if b == b'[' {
-            tokens.push(CMapToken::ArrayStart);
-            pos += 1;
-            continue;
-        }
-        if b == b']' {
-            tokens.push(CMapToken::ArrayEnd);
-            pos += 1;
-            continue;
-        }
-        if b == b'(' {
-            // Skip literal string safely.
-            pos += 1;
-            let mut depth = 1usize;
-            while pos < input.len() && depth > 0 {
-                match input[pos] {
-                    b'\\' => pos = pos.saturating_add(2),
-                    b'(' => {
-                        depth += 1;
-                        pos += 1;
-                    }
-                    b')' => {
-                        depth -= 1;
-                        pos += 1;
-                    }
-                    _ => pos += 1,
+                while pos < input.len() && input[pos] != b'\n' && input[pos] != b'\r' {
+                    pos += 1;
                 }
+                continue;
             }
-            continue;
-        }
-        if b == b'/' {
-            pos += 1;
+            if b == b'<' {
+                let start = pos + 1;
+                pos = start;
+                while pos < input.len() && input[pos] != b'>' {
+                    pos += 1;
+                }
+                let token = CMapToken::Hex(&input[start..pos]);
+                if pos < input.len() {
+                    pos += 1;
+                }
+                return Some(token);
+            }
+            if b == b'[' {
+                pos += 1;
+                return Some(CMapToken::ArrayStart);
+            }
+            if b == b']' {
+                pos += 1;
+                return Some(CMapToken::ArrayEnd);
+            }
+            if b == b'(' {
+                // Skip literal string safely.
+                pos += 1;
+                let mut depth = 1usize;
+                while pos < input.len() && depth > 0 {
+                    match input[pos] {
+                        b'\\' => pos = pos.saturating_add(2),
+                        b'(' => {
+                            depth += 1;
+                            pos += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            pos += 1;
+                        }
+                        _ => pos += 1,
+                    }
+                }
+                continue;
+            }
+            if b == b'/' {
+                pos += 1;
+                while pos < input.len()
+                    && !is_pdf_whitespace(input[pos])
+                    && !matches!(input[pos], b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'/' | b'%')
+                {
+                    pos += 1;
+                }
+                continue;
+            }
+            let start = pos;
             while pos < input.len()
                 && !is_pdf_whitespace(input[pos])
                 && !matches!(input[pos], b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'/' | b'%')
             {
                 pos += 1;
             }
-            continue;
+            if pos > start {
+                return Some(CMapToken::Keyword(&input[start..pos]));
+            } else {
+                pos += 1;
+            }
         }
-        let start = pos;
-        while pos < input.len()
-            && !is_pdf_whitespace(input[pos])
-            && !matches!(input[pos], b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'/' | b'%')
-        {
-            pos += 1;
-        }
-        if pos > start {
-            tokens.push(CMapToken::Keyword(&input[start..pos]));
-        } else {
-            pos += 1;
-        }
-    }
 
-    tokens
+        None
+    })
 }
 
 fn hex_digit_count(slice: &[u8]) -> usize {

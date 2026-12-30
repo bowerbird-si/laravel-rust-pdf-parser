@@ -122,8 +122,8 @@ fn page_get_fonts_lookup_and_raw_commands_and_fpdf_detection() {
     assert_eq!(page.get_font("F7").unwrap().name(), "Helvetica");
     assert_eq!(page.get_font("7").unwrap().name(), "Helvetica");
     assert!(page.get_font("Missing").is_none());
-    assert!(!page.extract_raw_data().is_empty());
-    assert!(!page.extract_decoded_raw_data().is_empty());
+    assert!(!page.extract_raw_data().unwrap().is_empty());
+    assert!(!page.extract_decoded_raw_data().unwrap().is_empty());
 }
 
 #[test]
@@ -308,9 +308,9 @@ fn page_fpdf_xobject_page_helper_extracts_form_xobject_as_page() {
     assert!(page.is_fpdf());
 
     let embedded = page.fpdf_xobject_page("Tpl1").unwrap();
-    assert_eq!(embedded.get_text(), "Embedded FPDI Page ");
-    assert_eq!(embedded.get_text_array(), vec!["Embedded FPDI Page"]);
-    let tm = embedded.get_data_tm();
+    assert_eq!(embedded.get_text().unwrap(), "Embedded FPDI Page ");
+    assert_eq!(embedded.get_text_array().unwrap(), vec!["Embedded FPDI Page"]);
+    let tm = embedded.get_data_tm().unwrap();
     assert_eq!(tm.len(), 1);
     assert_eq!(tm[0].text, "Embedded FPDI Page");
     assert_eq!(tm[0].matrix[4], 72.0);

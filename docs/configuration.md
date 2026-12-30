@@ -4,7 +4,7 @@ Configure text spacing heuristics, image retention, stream filter error handling
 
 ## Why limits are enabled by default
 
-PDF files often arrive from external uploads and third-party generators. Unbounded decompression or deeply nested structures can exhaust heap memory or CPU. Every limit in `Config` starts with a bounded default that fits typical documents while stopping crafted inputs with `PdfError::LimitExceeded`.
+PDF files often arrive from external uploads and third-party generators. Unbounded decompression or deeply nested structures can exhaust heap memory or CPU. Choose positive limits for your workload and handle `PdfError::LimitExceeded`.
 
 ## Core `Config` options
 
@@ -37,7 +37,7 @@ The parser checks these structural limits during traversal.
 | `with_max_indirection_depth(usize)` | `64` | Chained indirect object reference lookups |
 | `with_max_page_tree_depth(usize)` | `1024` | Nested `/Pages` tree depth |
 | `with_max_bfrange_span(usize)` | `65_536` | Single `beginbfrange` range span in `ToUnicode` CMaps |
-| `with_max_cmap_entries(usize)` | `131_072` | Total CMap entries and widths per document |
+| `with_max_cmap_entries(usize)` | `524_288` | Total CMap entries and widths per document |
 | `with_max_xmp_bytes(usize)` | `4_194_304` (4 MiB) | Maximum XMP metadata XML packet size |
 | `with_max_xmp_depth(usize)` | `128` | Maximum XMP XML element nesting depth |
 | `with_max_xmp_nodes(usize)` | `10_000` | Maximum XMP XML element count per packet |

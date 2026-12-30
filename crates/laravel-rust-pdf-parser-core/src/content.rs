@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use crate::budget::Extraction;
 use crate::config::Config;
 use crate::element::ObjectId;
 use crate::font::{Font, TextOperand};
@@ -93,8 +94,13 @@ pub fn is_binary_content_stream(stream: &[u8]) -> bool {
 /// blocks (`BI ... ID ... EI`) safely without corrupting literal strings.
 ///
 /// PHP equivalent: `Page::extractRawData()`.
-#[must_use]
-pub fn extract_raw_commands(stream: &[u8]) -> Vec<ContentCommand> {
+pub fn extract_raw_commands(stream: &[u8]) -> Result<Vec<ContentCommand>, crate::PdfError> {
+    let work = Extraction::default();
+    let cmds = tokenize(stream, &work);
+    work.check()?;
+    Ok(cmds)
+}
+fn tokenize(stream: &[u8], work: &Extraction) -> Vec<ContentCommand> {
     if stream.is_empty() || is_binary_content_stream(stream) {
         return Vec::new();
     }
@@ -104,6 +110,9 @@ pub fn extract_raw_commands(stream: &[u8]) -> Vec<ContentCommand> {
     let mut pos = 0usize;
 
     while pos < stream.len() {
+        if !Extraction::add(&work.tokens, 1, 1_000_000) {
+            return Vec::new();
+        }
         skip_content_ws_and_comments(stream, &mut pos);
         if pos >= stream.len() {
             break;
@@ -133,7 +142,7 @@ pub fn extract_raw_commands(stream: &[u8]) -> Vec<ContentCommand> {
                 }
             }
             b'[' => {
-                let (arr_items, next_pos) = scan_content_array(stream, pos);
+                let (arr_items, next_pos) = array_counted(stream, pos, work);
                 operands.push(RawOperand::Array(arr_items));
                 pos = next_pos;
             }
@@ -175,6 +184,10 @@ pub fn extract_raw_commands(stream: &[u8]) -> Vec<ContentCommand> {
                 }
                 let tok = &stream[start..pos];
 
+                if tok == b"BI" && !Extraction::add(&work.lookahead, (stream.len() - pos).min(4096), 32 << 20)
+                {
+                    return Vec::new();
+                }
                 if tok == b"BI"
                     && let Some(after_ei) = try_skip_inline_image(stream, pos)
                 {
@@ -249,6 +262,7 @@ pub fn filter_text_commands(raw: &[ContentCommand]) -> Vec<ContentCommand> {
 /// Callback context supplied by `Document`/`Page` to resolve fonts and Form XObjects during
 /// content-stream text extraction.
 pub(crate) trait ContentResolver {
+    fn work(&self) -> &Extraction;
     fn default_font(&self) -> Font;
     fn font_by_name(&self, name: &str) -> Option<Font>;
     fn all_fonts(&self) -> Vec<Font>;
@@ -272,7 +286,7 @@ pub(crate) fn extract_text_fragments(
     positional: bool,
     visited_xobjects: &mut HashSet<ObjectId>,
 ) -> Vec<String> {
-    let raw = extract_raw_commands(stream);
+    let raw = tokenize(stream, resolver.work());
     let commands = filter_text_commands(&raw);
     extract_commands(&commands, config, resolver, positional, visited_xobjects, None)
 }
@@ -481,12 +495,22 @@ fn extract_commands(
                 }
 
                 let text_ops = extract_text_operands(&cmd.operator, &cmd.operands);
-                let mut decoded = current_font.decode_text(&text_ops, factor_x, config.font_space_limit());
+                let mut decoded = current_font.decode_counted(
+                    &text_ops,
+                    factor_x,
+                    config.font_space_limit(),
+                    resolver.work(),
+                );
 
                 // Alternate-font retry on NUL / ASCII control chars (SPEC §3.7).
                 if contains_disallowed_control_chars(&decoded) {
                     for alt_font in all_fonts.iter().take(16) {
-                        let candidate = alt_font.decode_text(&text_ops, factor_x, config.font_space_limit());
+                        let candidate = alt_font.decode_counted(
+                            &text_ops,
+                            factor_x,
+                            config.font_space_limit(),
+                            resolver.work(),
+                        );
                         if !contains_disallowed_control_chars(&candidate) {
                             decoded = candidate;
                             break;
@@ -528,7 +552,7 @@ pub(crate) fn extract_data_tm(
     config: &Config,
     resolver: &dyn ContentResolver,
 ) -> Vec<TextMatrixEntry> {
-    let raw = extract_raw_commands(stream);
+    let raw = tokenize(stream, resolver.work());
     let commands = filter_text_commands(&raw);
     let mut visited = HashSet::new();
     let mut positions = std::collections::HashMap::new();
@@ -928,11 +952,17 @@ fn format_array_operand(items: &[RawOperand]) -> String {
 }
 
 fn scan_content_array(stream: &[u8], start: usize) -> (Vec<RawOperand>, usize) {
+    array_counted(stream, start, &Extraction::default())
+}
+fn array_counted(stream: &[u8], start: usize, work: &Extraction) -> (Vec<RawOperand>, usize) {
     let mut pos = start + 1;
     let mut items = Vec::new();
     let mut depth = 1usize;
 
     while pos < stream.len() && depth > 0 {
+        if !Extraction::add(&work.tokens, 1, 1_000_000) {
+            return (vec![], stream.len());
+        }
         skip_content_ws_and_comments(stream, &mut pos);
         if pos >= stream.len() {
             break;

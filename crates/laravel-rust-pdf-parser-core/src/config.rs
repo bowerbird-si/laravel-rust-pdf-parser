@@ -24,8 +24,8 @@ pub const DEFAULT_MAX_PAGE_TREE_DEPTH: usize = 1024;
 pub const DEFAULT_MAX_PAGES: usize = 100_000;
 /// Default maximum `beginbfrange` span in a `ToUnicode` CMap.
 pub const DEFAULT_MAX_BFRANGE_SPAN: usize = 65_536;
-/// Default maximum total CMap entries per font.
-pub const DEFAULT_MAX_CMAP_ENTRIES: usize = 131_072;
+/// Default maximum total CMap entries and widths per document.
+pub const DEFAULT_MAX_CMAP_ENTRIES: usize = 524_288;
 /// Default maximum XMP metadata packet size (4 MiB).
 pub const DEFAULT_MAX_XMP_BYTES: usize = 4 * 1024 * 1024;
 /// Default maximum XMP XML element nesting depth.
@@ -457,7 +457,7 @@ impl Config {
         self
     }
 
-    /// Maximum total CMap entries per font.
+    /// Maximum total CMap entries and widths per document.
     #[must_use]
     pub fn max_cmap_entries(&self) -> usize {
         self.max_cmap_entries

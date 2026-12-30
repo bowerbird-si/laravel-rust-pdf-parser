@@ -9,6 +9,7 @@ use crate::cmap::ToUnicodeCMap;
 use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Resources {
+    pub forms: Vec<ObjectId>,
     pub pairs: Vec<(String, ObjectId)>,
     pub lookup: HashMap<String, ObjectId>,
 }
@@ -40,7 +41,7 @@ pub struct TypeIndex {
 /// PHP equivalent: `Smalot\PdfParser\Document`.
 #[derive(Clone, Debug)]
 pub struct Document {
-    pub(crate) work: Arc<std::sync::Mutex<crate::budget::WorkBudget>>,
+    cached_pages: std::sync::OnceLock<PageList>,
     pub(crate) page_count: Option<usize>,
     config: Config,
     trailer: Header,
@@ -50,7 +51,7 @@ pub struct Document {
     fonts: HashMap<ObjectId, Font>,
     resources: HashMap<(ObjectId, bool), PageFonts>,
     font_order: Vec<ObjectId>,
-    encodings: HashMap<ObjectId, Encoding>,
+    encodings: HashMap<ObjectId, Arc<Encoding>>,
     xmp_metadata: BTreeMap<String, MetadataValue>,
 }
 
@@ -74,7 +75,7 @@ impl Document {
     pub fn with_config(config: Config) -> Self {
         Self {
             config,
-            work: Default::default(),
+            cached_pages: Default::default(),
             page_count: None,
             trailer: Header::new(),
             objects: Vec::new(),
@@ -98,6 +99,7 @@ impl Document {
     ///
     /// PHP equivalent: `Document::setTrailer(Header $trailer)`.
     pub fn set_trailer(&mut self, trailer: Header) {
+        self.cached_pages.take();
         self.page_count = None;
         self.trailer = trailer;
     }
@@ -108,6 +110,7 @@ impl Document {
     /// PHP equivalent: `Document::setObjects(array $objects)`.
     pub fn set_objects(&mut self, objects: Vec<PdfObject>) {
         self.object_index.clear();
+        self.cached_pages.take();
         self.page_count = None;
         self.objects = objects;
         for (idx, obj) in self.objects.iter().enumerate() {
@@ -132,6 +135,7 @@ impl Document {
     ///
     /// PHP equivalent: `Document::init()`.
     pub fn init(&mut self) -> Result<(), PdfError> {
+        self.cached_pages.take();
         self.dictionary.clear();
         self.encodings.clear();
         self.fonts.clear();
@@ -177,6 +181,13 @@ impl Document {
                             _ => v.as_xref(),
                         };
                         if let Some(id) = id {
+                            if !font
+                                && self
+                                    .get_object_by_id(id)
+                                    .is_some_and(|o| *o.kind() == ObjectKind::FormXObject)
+                            {
+                                set.forms.push(id);
+                            }
                             set.pairs.push((name.clone(), id));
                             let alias = crate::page::clean_numeric_key(name);
                             if !alias.is_empty() {
@@ -227,11 +238,19 @@ impl Document {
         }
 
         // 2. Initialize standalone Encoding objects (ignore errors on malformed unrelated objects).
+        encoding_ids.extend(
+            self.objects
+                .iter()
+                .filter_map(|obj| obj.header().get("Encoding").as_xref()),
+        );
+        encoding_ids.extend(inline.iter().filter_map(|(_, h)| h.get("Encoding").as_xref()));
+        encoding_ids.sort_unstable();
+        encoding_ids.dedup();
         for id in encoding_ids {
             if let Some(obj) = self.get_object_by_id(id)
                 && let Ok(enc) = Encoding::from_header(obj.header())
             {
-                self.encodings.insert(id, enc);
+                self.encodings.insert(id, Arc::new(enc));
             }
         }
 
@@ -334,11 +353,11 @@ impl Document {
         ))
     }
 
-    fn resolve_font_encoding(&self, el: &Element) -> (Option<String>, Option<Encoding>) {
+    fn resolve_font_encoding(&self, el: &Element) -> (Option<String>, Option<Arc<Encoding>>) {
         match el {
             Element::Name(name) => (Some(name.clone()), None),
             Element::Dict(dict) => match Encoding::from_header(dict) {
-                Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(enc)),
+                Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(Arc::new(enc))),
                 Err(_) => (dict.get("BaseEncoding").as_name().map(str::to_owned), None),
             },
             Element::XRef(ref_id) => {
@@ -346,14 +365,10 @@ impl Document {
                     return (Some(enc.base_encoding().to_owned()), Some(enc.clone()));
                 }
                 if let Some(target) = self.resolve_object(el) {
-                    // Indirect dictionary without `/Type /Encoding` (supported per SPEC §3.7).
-                    match Encoding::from_header(target.header()) {
-                        Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(enc)),
-                        Err(_) => (
-                            target.header().get("BaseEncoding").as_name().map(str::to_owned),
-                            None,
-                        ),
-                    }
+                    (
+                        target.header().get("BaseEncoding").as_name().map(str::to_owned),
+                        None,
+                    )
                 } else {
                     (None, None)
                 }
@@ -496,7 +511,7 @@ impl Document {
     /// Looks up a parsed encoding object by its indirect object ID.
     #[must_use]
     pub fn get_encoding_by_id(&self, id: ObjectId) -> Option<&Encoding> {
-        self.encodings.get(&id)
+        self.encodings.get(&id).map(Arc::as_ref)
     }
 
     /// Returns the parsed trailer dictionary header.
@@ -516,7 +531,7 @@ impl Document {
         let obj = self.get_object_by_id(id)?;
         match obj.kind() {
             ObjectKind::Font(_) => self.fonts.get(&id).map(|f| f.details(deep)),
-            ObjectKind::Encoding => self.encodings.get(&id).map(Encoding::details),
+            ObjectKind::Encoding => self.encodings.get(&id).map(|e| e.details()),
             _ => Some(
                 obj.header()
                     .details_with_resolver(&|ref_id| self.object_details(ref_id, false), deep),
@@ -530,6 +545,9 @@ impl Document {
     ///
     /// PHP equivalent: `Document::getPages()`.
     pub fn get_pages(&self) -> Result<Vec<Page<'_>>, PdfError> {
+        if let Some(items) = self.cached_pages.get() {
+            return Ok(self.wrap_pages(items.clone()));
+        }
         let mut collected: PageList = Vec::new();
         let mut visited_nodes = HashSet::new();
 
@@ -547,7 +565,7 @@ impl Document {
                 self.collect_pages(pages_id, true, &mut visited_nodes, &mut collected)?;
             }
             if !collected.is_empty() || catalog.header().get("Pages").as_xref().is_some() {
-                return self.checked_pages(collected);
+                return self.checked_pages(collected, true);
             }
         }
 
@@ -557,7 +575,7 @@ impl Document {
             for p_obj in pages_objs {
                 self.collect_pages(p_obj.id(), true, &mut visited_nodes, &mut collected)?;
             }
-            return self.checked_pages(collected);
+            return self.checked_pages(collected, true);
         }
 
         // Priority 3: all `/Type /Page` objects in object-map order.
@@ -569,7 +587,7 @@ impl Document {
             {
                 collected.push((p_obj.id(), Arc::default()));
             }
-            return self.checked_pages(collected);
+            return self.checked_pages(collected, true);
         }
 
         // Priority 4: missing catalog error.
@@ -584,7 +602,7 @@ impl Document {
         let mut collected = Vec::new();
         let mut visited_nodes = HashSet::new();
         self.collect_pages(pages_id, deep, &mut visited_nodes, &mut collected)?;
-        self.checked_pages(collected)
+        self.checked_pages(collected, false)
     }
 
     fn collect_pages(
@@ -655,24 +673,24 @@ impl Document {
     pub(crate) fn resources(&self, id: ObjectId, font: bool) -> PageFonts {
         self.resources.get(&(id, font)).cloned().unwrap_or_default()
     }
-    fn checked_pages(&self, items: PageList) -> Result<Vec<Page<'_>>, PdfError> {
+    fn checked_pages(&self, items: PageList, cache: bool) -> Result<Vec<Page<'_>>, PdfError> {
         if items.len() > self.config.max_pages() {
             return Err(PdfError::LimitExceeded {
                 kind: crate::LimitKind::Pages,
                 limit: self.config.max_pages(),
             });
         }
-        let pages = self.wrap_pages(items);
+        let pages = self.wrap_pages(items.clone());
         let limit = self.config.max_total_decoded_bytes();
         if limit != 0 {
-            let mut work = self
-                .work
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut remaining = limit;
+            let mut work = crate::budget::WorkBudget::default();
             for page in &pages {
+                let mut remaining = limit;
                 page.charge_contents(&mut remaining, &mut work)?;
             }
+        }
+        if cache {
+            let _ = self.cached_pages.set(items);
         }
         Ok(pages)
     }
@@ -699,15 +717,23 @@ impl Document {
             _ => pages.len(),
         };
 
+        let mut tokens = 0;
+        let mut total = 0;
         let mut texts = Vec::with_capacity(take_count);
         for page in pages.into_iter().take(take_count) {
-            let raw = page.get_text();
-            let mut work = self
-                .work
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let work = crate::budget::Extraction::default();
+            work.bytes.set(total);
+            let raw = page.text_counted(&work);
+            work.check()?;
             crate::budget::charge(
-                &mut work.text,
+                &mut tokens,
+                work.tokens.get(),
+                32_000_000,
+                crate::LimitKind::Values,
+            )?;
+
+            crate::budget::charge(
+                &mut total,
                 raw.len().saturating_add(usize::from(!texts.is_empty()) * 2),
                 16 * 1024 * 1024,
                 crate::LimitKind::TextBytes,

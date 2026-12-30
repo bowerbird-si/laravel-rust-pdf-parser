@@ -392,17 +392,24 @@ pub fn parse_array_element(input: &[u8], max_nesting_depth: usize) -> Option<(El
 ///
 /// PHP equivalent: `ElementStruct::parse` / `Header::parse`.
 pub fn parse_header(input: &[u8], max_nesting_depth: usize) -> Result<(Header, usize), PdfError> {
+    header_counted(input, max_nesting_depth, &mut 0)
+}
+pub(crate) fn header_counted(
+    input: &[u8],
+    max_nesting_depth: usize,
+    count: &mut usize,
+) -> Result<(Header, usize), PdfError> {
     let mut pos = 0;
     skip_ws_and_comments(input, &mut pos);
     if input.get(pos..pos + 2) == Some(b"<<") {
-        let (mut el, end) = parse_element_at(input, pos, max_nesting_depth)
+        let (mut el, end) = element_counted(input, pos, max_nesting_depth, count)
             .ok_or_else(|| PdfError::InvalidDictionary("Malformed dictionary".to_owned()))?;
         el.take_dict()
             .map(|h| (h, end))
             .ok_or_else(|| PdfError::InvalidDictionary("Expected dictionary".to_owned()))
     } else if input.get(pos) == Some(&b'[') {
         // Array-backed header (e.g., indirect object whose body is an array).
-        let (mut el, end) = parse_element_at(input, pos, max_nesting_depth)
+        let (mut el, end) = element_counted(input, pos, max_nesting_depth, count)
             .ok_or_else(|| PdfError::InvalidDictionary("Malformed array header".to_owned()))?;
         let items = el
             .take_array()
@@ -430,6 +437,15 @@ pub fn parse_element_at(
     input: &[u8],
     start_pos: usize,
     max_nesting_depth: usize,
+) -> Option<(Element, usize)> {
+    element_counted(input, start_pos, max_nesting_depth, &mut 0)
+}
+pub(crate) const OBJECT_LIMIT: usize = 2_000_000;
+pub(crate) fn element_counted(
+    input: &[u8],
+    start_pos: usize,
+    max_nesting_depth: usize,
+    count: &mut usize,
 ) -> Option<(Element, usize)> {
     enum Frame {
         Array(Vec<Element>),
@@ -480,6 +496,10 @@ pub fn parse_element_at(
             continue;
         }
 
+        *count += 1;
+        if *count > OBJECT_LIMIT {
+            return None;
+        }
         if pos >= input.len() {
             // Unclosed containers: close them gracefully instead of panicking.
             if let Some(frame) = stack.pop() {

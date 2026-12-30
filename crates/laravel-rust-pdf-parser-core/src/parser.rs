@@ -74,7 +74,7 @@ impl Parser {
         doc.set_objects(objects);
 
         work.details(&doc)?;
-        doc.work = std::sync::Arc::new(std::sync::Mutex::new(work));
+
         doc.init()?;
         doc.page_count = Some(match doc.get_pages() {
             Ok(pages) => pages.len(),

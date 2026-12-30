@@ -353,8 +353,8 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
                     .collect();
                 out.push(json!({
                     "page_number": p.page_number(),
-                    "text": p.get_text(),
-                    "text_array": p.get_text_array(),
+                    "text": p.get_text().unwrap(),
+                    "text_array": p.get_text_array().unwrap(),
                     "font_keys": font_keys,
                 }));
             }
@@ -459,12 +459,12 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
         "page.get_text" => {
             let doc = parse_input_doc(input)?;
             let idx = input.get("page_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            Ok(json!(doc.get_pages()?[idx].get_text()))
+            Ok(json!(doc.get_pages()?[idx].get_text().unwrap()))
         }
         "page.get_text_array" => {
             let doc = parse_input_doc(input)?;
             let idx = input.get("page_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            Ok(json!(doc.get_pages()?[idx].get_text_array()))
+            Ok(json!(doc.get_pages()?[idx].get_text_array().unwrap()))
         }
         "page.get_details" => {
             let doc = parse_input_doc(input)?;
@@ -484,7 +484,7 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
                     json!({
                         "class": obj.php_class_name(),
                         "content_len": obj.content().map(<[u8]>::len),
-                        "text": page.get_xobject_text(obj),
+                        "text": page.get_xobject_text(obj)?,
                     }),
                 );
             }
@@ -493,7 +493,7 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
         "page.get_data_tm" => {
             let doc = parse_input_doc(input)?;
             let idx = input.get("page_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let entries = doc.get_pages()?[idx].get_data_tm();
+            let entries = doc.get_pages()?[idx].get_data_tm().unwrap();
             let out: Vec<Value> = entries
                 .into_iter()
                 .map(|e| {
@@ -514,7 +514,7 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
             let y = input.get("y").and_then(Value::as_f64);
             let xe = input.get("x_error").and_then(Value::as_f64).unwrap_or(0.0);
             let ye = input.get("y_error").and_then(Value::as_f64).unwrap_or(0.0);
-            let entries = doc.get_pages()?[idx].get_text_xy(x, y, xe, ye);
+            let entries = doc.get_pages()?[idx].get_text_xy(x, y, xe, ye)?;
             let out: Vec<Value> = entries.into_iter().map(|e| json!([e.matrix, e.text])).collect();
             Ok(Value::Array(out))
         }
@@ -522,7 +522,7 @@ fn run_case(case: &FixtureCase) -> Result<Value, PdfError> {
             let doc = parse_input_doc(input)?;
             let idx = input.get("page_index").and_then(Value::as_u64).unwrap_or(0) as usize;
             let cmds: Vec<Value> = doc.get_pages()?[idx]
-                .get_data_commands()
+                .get_data_commands()?
                 .into_iter()
                 .map(|c| {
                     json!({
@@ -755,7 +755,7 @@ fn conformance_page_text_group() {
         .parse_content(&read_pdf("escaped_strings.pdf"))
         .unwrap();
     assert_eq!(
-        doc.get_pages().unwrap()[0].get_text(),
+        doc.get_pages().unwrap()[0].get_text().unwrap(),
         "Nested (parens) and (escaped) \\ slash\nOctal ABC\nHello\nUTF\u{20AC} "
     );
 }

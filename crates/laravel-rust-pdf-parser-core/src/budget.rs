@@ -1,10 +1,9 @@
-use crate::lexer::{is_pdf_delimiter, is_pdf_whitespace, scan_literal_string};
 use crate::{LimitKind, PdfError};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkBudget {
     pub values: usize,
     pub forms: usize,
-    pub text: usize,
+    pub seen: std::collections::HashSet<crate::element::ObjectId>,
 }
 pub(crate) fn charge(used: &mut usize, n: usize, limit: usize, kind: LimitKind) -> Result<(), PdfError> {
     let next = used.saturating_add(n);
@@ -14,48 +13,6 @@ pub(crate) fn charge(used: &mut usize, n: usize, limit: usize, kind: LimitKind) 
     *used = next;
     Ok(())
 }
-impl WorkBudget {
-    pub fn scan(&mut self, data: &[u8], header: bool) -> Result<(), PdfError> {
-        let mut i = 0;
-        let mut marked = 0usize;
-        while i < data.len() {
-            let ch = data[i];
-            if is_pdf_whitespace(ch) {
-                i += 1;
-                continue;
-            }
-            if ch == b'%' {
-                while i < data.len() && !matches!(data[i], b'\r' | b'\n') {
-                    i += 1;
-                }
-                continue;
-            }
-            let start = i;
-            i += 1;
-            if ch == b'(' {
-                if let Some((_, end)) = scan_literal_string(data, start) {
-                    i = end;
-                } else {
-                    break;
-                }
-            } else if !is_pdf_delimiter(ch) {
-                while i < data.len() && !is_pdf_whitespace(data[i]) && !is_pdf_delimiter(data[i]) {
-                    i += 1;
-                }
-            }
-            let name = start > 0 && data[start - 1] == b'/';
-            match &data[start..i] {
-                b"stream" if header && !name => break,
-                b"BDC" | b"BMC" if !header && !name => charge(&mut marked, 1, 256, LimitKind::Values)?,
-                b"EMC" if !name => marked = marked.saturating_sub(1),
-                _ => {}
-            }
-            charge(&mut self.values, 1, 750_000, LimitKind::Values)?;
-        }
-        Ok(())
-    }
-}
-
 // Deep details resolve each reference to the immediate fields of its target.
 impl WorkBudget {
     pub fn details(&mut self, doc: &crate::Document) -> Result<(), PdfError> {
@@ -78,13 +35,14 @@ impl WorkBudget {
             sizes.insert(obj.id(), (obj.header().len(), bytes));
         }
         let mut bytes = 0;
+        let mut expanded = 0;
         for obj in doc.get_objects() {
             let mut stack: Vec<_> = obj.header().elements().iter().map(|(_, v)| v).collect();
             while let Some(el) = stack.pop() {
                 match el {
                     Element::XRef(id) => {
                         if let Some(&(n, size)) = sizes.get(id) {
-                            charge(&mut self.values, n, 750_000, LimitKind::Values)?;
+                            charge(&mut expanded, n, 8_000_000, LimitKind::Values)?;
                             charge(&mut bytes, size, 128 * 1024 * 1024, LimitKind::TotalDecodedBytes)?;
                         }
                     }
@@ -98,26 +56,29 @@ impl WorkBudget {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn value_allowance() {
-        let mut b = WorkBudget {
-            values: 749_999,
-            ..Default::default()
-        };
-        assert!(b.scan(b"(first value)", false).is_ok());
-        assert!(matches!(
-            b.scan(b"next", false),
-            Err(PdfError::LimitExceeded { .. })
-        ));
+use std::cell::Cell;
+#[derive(Default)]
+pub(crate) struct Extraction {
+    pub tokens: Cell<usize>,
+    pub bytes: Cell<usize>,
+    pub lookahead: Cell<usize>,
+}
+impl Extraction {
+    pub fn add(counter: &Cell<usize>, n: usize, limit: usize) -> bool {
+        let next = counter.get().saturating_add(n);
+        counter.set(next);
+        next <= limit
     }
-    #[test]
-    fn marked_content_levels() {
-        assert!(matches!(
-            WorkBudget::default().scan(&b"/Tag BMC ".repeat(257), false),
-            Err(PdfError::LimitExceeded { .. })
-        ));
+    pub fn check(&self) -> Result<(), PdfError> {
+        for (used, limit, kind) in [
+            (self.tokens.get(), 1_000_000, LimitKind::Values),
+            (self.lookahead.get(), 32 << 20, LimitKind::Values),
+            (self.bytes.get(), 16 << 20, LimitKind::TextBytes),
+        ] {
+            if used > limit {
+                return Err(PdfError::LimitExceeded { kind, limit });
+            }
+        }
+        Ok(())
     }
 }

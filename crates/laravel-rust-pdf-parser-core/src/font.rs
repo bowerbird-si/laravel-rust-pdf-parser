@@ -135,7 +135,7 @@ impl Font {
     pub(crate) fn from_parts(
         header: Header,
         encoding_name: Option<String>,
-        encoding: Option<Encoding>,
+        encoding: Option<Arc<Encoding>>,
         cmap: Option<Arc<ToUnicodeCMap>>,
         has_descendant_fonts: bool,
         widths: Arc<[f64]>,
@@ -160,7 +160,7 @@ impl Font {
             subtype,
             header: Arc::new(header),
             encoding_name,
-            encoding: encoding.map(Arc::new),
+            encoding,
             cmap,
             custom_table: None,
             has_descendant_fonts,
@@ -250,9 +250,9 @@ impl Font {
             return mapped.clone();
         }
         if let Some(ref cmap) = self.cmap
-            && let Some(mapped) = cmap.table.get(&code)
+            && let Some(mapped) = cmap.lookup(code)
         {
-            return mapped.clone();
+            return mapped;
         }
         if use_default {
             return "?".to_owned();
@@ -275,6 +275,9 @@ impl Font {
     /// PHP equivalent: `Font::decodeContent(string $text)`.
     #[must_use]
     pub fn decode_content(&self, bytes: &[u8]) -> String {
+        self.content_counted(bytes, &crate::budget::Extraction::default())
+    }
+    fn content_counted(&self, bytes: &[u8], work: &crate::budget::Extraction) -> String {
         if bytes.is_empty() {
             return String::new();
         }
@@ -293,7 +296,11 @@ impl Font {
             while i < bytes.len() {
                 let end = (i + chunk_len).min(bytes.len());
                 let chunk = &bytes[i..end];
-                out.push_str(&self.translate_char(chunk, false));
+                let mapped = self.translate_char(chunk, false);
+                if !crate::budget::Extraction::add(&work.bytes, mapped.len(), 16 << 20) {
+                    return String::new();
+                }
+                out.push_str(&mapped);
                 i = end;
             }
             return out;
@@ -326,6 +333,20 @@ impl Font {
     /// PHP equivalent: `Font::decodeText(array $commands, float $fontFactor = 4)`.
     #[must_use]
     pub fn decode_text(&self, operands: &[TextOperand], font_factor: f64, font_space_limit: i32) -> String {
+        self.decode_counted(
+            operands,
+            font_factor,
+            font_space_limit,
+            &crate::budget::Extraction::default(),
+        )
+    }
+    pub(crate) fn decode_counted(
+        &self,
+        operands: &[TextOperand],
+        font_factor: f64,
+        font_space_limit: i32,
+        work: &crate::budget::Extraction,
+    ) -> String {
         let factor = if font_factor.is_finite() && font_factor != 0.0 {
             font_factor.abs()
         } else {
@@ -363,7 +384,15 @@ impl Font {
         let mut decoded_words: Vec<String> = word_slots
             .into_iter()
             .filter(|slot| !slot.is_empty())
-            .map(|slot| self.decode_content(&slot).replace('\t', " "))
+            .map(|slot| {
+                let before = work.bytes.get();
+                let word = self.content_counted(&slot, work);
+                let extra = word.len().saturating_sub(work.bytes.get().saturating_sub(before));
+                if !crate::budget::Extraction::add(&work.bytes, extra, 16 << 20) {
+                    return String::new();
+                }
+                word.replace('\t', " ")
+            })
             .collect();
 
         if decoded_words.is_empty() {
@@ -434,14 +463,18 @@ impl Font {
 
         for ch in text.chars() {
             let s = ch.to_string();
-            let code_opt = reverse.get(s.as_str()).copied().or_else(|| {
-                if self.custom_table.is_none() && self.cmap.is_none() {
-                    let cp = u32::from(ch);
-                    if cp <= 255 { Some(cp) } else { None }
-                } else {
-                    None
-                }
-            });
+            let code_opt = reverse
+                .get(s.as_str())
+                .copied()
+                .or_else(|| self.cmap.as_ref()?.reverse(ch))
+                .or_else(|| {
+                    if self.custom_table.is_none() && self.cmap.is_none() {
+                        let cp = u32::from(ch);
+                        if cp <= 255 { Some(cp) } else { None }
+                    } else {
+                        None
+                    }
+                });
 
             let width_opt = code_opt.and_then(|code| {
                 if code >= first_char && code <= last_char {

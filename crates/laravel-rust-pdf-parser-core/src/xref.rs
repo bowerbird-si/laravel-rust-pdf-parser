@@ -133,12 +133,12 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         if offset >= data.len() {
             continue;
         }
-        work.scan(&data[offset..end], true)?;
+
         if let Some(ParsedIndirect {
             header,
             raw_element,
             raw_stream,
-        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth())
+        }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth(), &mut work.values)
         {
             let idx = staged.len();
             staged.push(StagedObject {
@@ -222,7 +222,6 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 
         if item.header.get("Type").as_name() == Some("ObjStm") {
             if let Some(bytes) = content {
-                work.scan(&bytes, false)?;
                 obj_stms.push((item.id, item.header.clone(), bytes));
             }
             // Discard the ObjStm container itself from the document object map (SPEC §3.1.5).
@@ -246,6 +245,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     // Pass 3: expand `/Type /ObjStm` compressed object streams (ISO 32000-1 §7.5.7).
     for (stm_id, stm_header, stm_bytes) in obj_stms {
         expand_obj_stm(
+            &mut work.values,
             stm_id,
             &stm_header,
             &stm_bytes,
@@ -256,6 +256,12 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         )?;
     }
 
+    if work.values > lexer::OBJECT_LIMIT {
+        return Err(PdfError::LimitExceeded {
+            kind: LimitKind::Values,
+            limit: lexer::OBJECT_LIMIT,
+        });
+    }
     if object_map.is_empty() {
         return Err(PdfError::EmptyObjectList);
     }
@@ -275,7 +281,6 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 }
 
 fn find_last_startxref(data: &[u8]) -> Result<usize, PdfError> {
-    let data = &data[data.len().saturating_sub(65536)..];
     let needle = b"startxref";
     let mut search_end = data.len();
 
@@ -400,11 +405,23 @@ fn parse_xref_chain(
                     &mut supplement,
                     total_decoded_bytes,
                 )?;
-                section.extend(supplement);
+                let active: HashSet<_> = section
+                    .iter()
+                    .filter(|(_, e)| !matches!(e, XrefEntry::Free))
+                    .map(|(id, _)| id.num)
+                    .collect();
+                for (id, e) in supplement {
+                    if !active.contains(&id.num) {
+                        section.remove(&ObjectId::new(id.num, 0));
+                        section.insert(id, e);
+                    }
+                }
             }
         }
 
-        for (id, entry) in section {
+        let mut ordered: Vec<_> = section.into_iter().collect();
+        ordered.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(id.generation));
+        for (id, entry) in ordered {
             if seen.insert(id.num) {
                 entries.insert(id, entry);
             }
@@ -516,7 +533,7 @@ fn parse_xref_stream_section(
 ) -> Result<Header, PdfError> {
     let ParsedIndirect {
         header, raw_stream, ..
-    } = parse_indirect_object_at(data, offset, config.max_nesting_depth())
+    } = parse_indirect_object_at(data, offset, config.max_nesting_depth(), &mut 0)
         .ok_or_else(|| PdfError::InvalidXref("Malformed cross-reference stream object".to_owned()))?;
 
     if header.get("Type").as_name() != Some("XRef") {
@@ -674,19 +691,20 @@ fn parse_obj_header_prefix(data: &[u8], start: usize) -> Option<(u32, u16, usize
     Some((num_u32, gen_u16, after))
 }
 
-fn parse_indirect_object_at(
-    data: &[u8],
+fn parse_indirect_object_at<'a>(
+    data: &'a [u8],
     offset: usize,
     max_nesting_depth: usize,
-) -> Option<ParsedIndirect<'_>> {
+    count: &mut usize,
+) -> Option<ParsedIndirect<'a>> {
     let (_, _, mut pos) = parse_obj_header_prefix(data, offset)?;
     skip_ws_and_comments(data, &mut pos);
 
     let (header, raw_element, next_pos) = if data.get(pos..pos + 2) == Some(b"<<") {
-        let (hdr, consumed) = lexer::parse_header(&data[pos..], max_nesting_depth).ok()?;
+        let (hdr, consumed) = lexer::header_counted(&data[pos..], max_nesting_depth, count).ok()?;
         (hdr, None, pos + consumed)
     } else if data.get(pos) == Some(&b'[') {
-        let (el, end) = lexer::parse_element_at(data, pos, max_nesting_depth)?;
+        let (el, end) = lexer::element_counted(data, pos, max_nesting_depth, count)?;
         let hdr = match &el {
             Element::Array(items) => Header::from_entries(
                 items
@@ -698,7 +716,7 @@ fn parse_indirect_object_at(
             _ => Header::new(),
         };
         (hdr, Some(el), end)
-    } else if let Some((el, end)) = lexer::parse_element_at(data, pos, max_nesting_depth) {
+    } else if let Some((el, end)) = lexer::element_counted(data, pos, max_nesting_depth, count) {
         (Header::new(), Some(el), end)
     } else {
         (Header::new(), None, pos)
@@ -941,7 +959,9 @@ fn effective_stream_limit(config: &Config, total_decoded_bytes: usize) -> Result
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expand_obj_stm(
+    count: &mut usize,
     stm_id: ObjectId,
     header: &Header,
     bytes: &[u8],
@@ -989,7 +1009,7 @@ fn expand_obj_stm(
     // Sort by relative offset so slices are well-ordered.
     entries.sort_by_key(|&(_, off, _)| off);
 
-    for (idx, &(obj_num, rel_offset, order)) in entries.iter().enumerate() {
+    for (idx, &(obj_num, rel_offset, _order)) in entries.iter().enumerate() {
         let Some(abs_start) = first.checked_add(rel_offset) else {
             continue;
         };
@@ -1010,7 +1030,7 @@ fn expand_obj_stm(
         if object_map.contains_key(&id) {
             continue;
         }
-        if compressed_ids.get(&id) != Some(&(stm_id.num, order)) {
+        if compressed_ids.get(&id).map(|p| p.0) != Some(stm_id.num) {
             continue;
         }
 
@@ -1025,11 +1045,12 @@ fn expand_obj_stm(
         let mut s_pos = 0usize;
         skip_ws_and_comments(slice, &mut s_pos);
         let obj_header = if slice.get(s_pos..s_pos + 2) == Some(b"<<") {
-            match lexer::parse_header(&slice[s_pos..], config.max_nesting_depth()) {
+            match lexer::header_counted(&slice[s_pos..], config.max_nesting_depth(), count) {
                 Ok((h, _)) => h,
                 Err(_) => continue,
             }
-        } else if let Some((el, _)) = lexer::parse_element_at(slice, s_pos, config.max_nesting_depth()) {
+        } else if let Some((el, _)) = lexer::element_counted(slice, s_pos, config.max_nesting_depth(), count)
+        {
             match &el {
                 Element::Array(items) => Header::from_entries(
                     items
@@ -1096,6 +1117,7 @@ fn object_stream_order() {
     let owners = HashMap::from([(ObjectId::new(5, 0), (1, 0)), (ObjectId::new(6, 0), (1, 1))]);
     assert!(
         expand_obj_stm(
+            &mut 0,
             ObjectId::new(1, 0),
             &header,
             b"5 0 6 0 << /A 1 >>",

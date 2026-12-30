@@ -49,7 +49,7 @@ fn extract_header_row(
     let Some(first_page) = pages.first() else {
         return Ok(Vec::new());
     };
-    Ok(first_page.get_text_xy(None, Some(target_y), 0.0, tolerance))
+    first_page.get_text_xy(None, Some(target_y), 0.0, tolerance)
 }
 
 #[test]

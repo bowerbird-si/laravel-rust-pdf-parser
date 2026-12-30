@@ -293,9 +293,11 @@ fn security_cmap_huge_bfrange_span_rejected() {
 
 #[test]
 fn security_cmap_total_entries_cap_enforced() {
-    let crafted = b"begincmap\n1 beginbfrange\n<0000> <0064> <0041>\nendbfrange\nendcmap";
+    let range = b"1 beginbfrange\n<0000> <0064> <0041>\nendbfrange";
     let cfg = Config::new().with_max_cmap_entries(10);
-    let err = ToUnicodeCMap::parse(crafted, &cfg).unwrap_err();
+    assert!(ToUnicodeCMap::parse(range, &cfg).is_ok());
+    let crafted = format!("11 beginbfchar\n{}endbfchar", "<01> <0041>\n".repeat(11));
+    let err = ToUnicodeCMap::parse(crafted.as_bytes(), &cfg).unwrap_err();
     assert!(matches!(
         err,
         PdfError::LimitExceeded {
@@ -440,7 +442,7 @@ fn security_fuzz_seed_corpora_replay_without_panics() {
             let _ = doc.get_details();
             if let Ok(pages) = doc.get_pages() {
                 for p in pages {
-                    let _ = p.get_data_tm();
+                    let _ = p.get_data_tm().unwrap();
                 }
             }
         }
@@ -513,7 +515,7 @@ fn page_collection_options() {
     for (cfg, expected) in [
         (Config::new().with_max_pages(1), LimitKind::Pages),
         (
-            Config::new().with_max_total_decoded_bytes(24),
+            Config::new().with_max_total_decoded_bytes(23),
             LimitKind::TotalDecodedBytes,
         ),
     ] {
@@ -521,7 +523,7 @@ fn page_collection_options() {
             matches!(Parser::with_config(cfg).parse_content(&pdf), Err(PdfError::LimitExceeded{kind,..}) if kind==expected)
         );
     }
-    let cfg = Config::new().with_max_pages(2).with_max_total_decoded_bytes(36);
+    let cfg = Config::new().with_max_pages(2).with_max_total_decoded_bytes(24);
     let doc = Parser::with_config(cfg).parse_content(&pdf).unwrap();
     assert_eq!(doc.get_pages().unwrap().len(), 2);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -611,7 +613,7 @@ fn form_position() {
     );
     let result = Parser::with_config(Config::new()).parse_content(&pdf);
     assert_eq!(
-        result.unwrap().get_pages().unwrap()[0].get_data_tm()[0].text,
+        result.unwrap().get_pages().unwrap()[0].get_data_tm().unwrap()[0].text,
         "Main"
     );
 }
@@ -758,4 +760,92 @@ fn shared_inline_font() {
         pages[0].get_font("F1").unwrap(),
         pages[1].get_font("F1").unwrap()
     ));
+}
+
+#[test]
+fn shared_page_resources() {
+    for kerned in [false, true] {
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (
+                4,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            ),
+        ];
+        let mut resources = String::new();
+        let mut draw = String::new();
+        let mut refs = String::new();
+        for i in 0..30 {
+            objects.push((
+                5 + i,
+                "<< /Type /XObject /Subtype /Form /Length 17 >>\nstream\nBT (Sample) Tj ET\nendstream".into(),
+            ));
+            resources += &format!(" /X{i} {} 0 R", 5 + i);
+            draw += &format!(" /X{i} Do");
+        }
+        objects.push((
+            3,
+            format!("<< /Font << /F1 4 0 R >> /XObject <<{resources} >> >>"),
+        ));
+        if kerned {
+            draw = format!(
+                "BT /F1 10 Tf {}ET",
+                "[(Sample) -120 (words) -120 (with) -120 (kerning)] TJ T* ".repeat(45)
+            );
+        }
+        objects.push((
+            35,
+            format!("<< /Length {} >>\nstream\n{draw}\nendstream", draw.len()),
+        ));
+        for i in 36..536 {
+            refs += &format!(" {i} 0 R");
+            objects.push((i, "<< /Type /Page /Resources 3 0 R /Contents 35 0 R >>".into()));
+        }
+        objects.push((2, format!("<< /Type /Pages /Count 500 /Kids [{refs}] >>")));
+        let doc = Parser::new()
+            .parse_content(&build_classic_pdf(&objects, &[("Root", "1 0 R")]))
+            .unwrap();
+        for _ in 0..50 {
+            let pages = doc.get_pages().unwrap();
+            assert_eq!(pages.len(), 500);
+            assert_eq!(pages[499].page_number(), 499);
+        }
+        assert!(doc.get_text(None).unwrap().matches("Sample").count() >= 15000);
+    }
+}
+
+#[test]
+#[ignore = "set PDF_TEST_CHROMIUM to generate a local browser print"]
+fn browser_print() {
+    let chrome = std::env::var("PDF_TEST_CHROMIUM").unwrap();
+    let dir = std::env::temp_dir().join(format!("pdf-print-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let src = dir.join("print.html");
+    let out = dir.join("print.pdf");
+    let html = format!(
+        "<style>article{{break-after:page}}div{{font:12px/18px sans-serif}}</style>{}",
+        format!(
+            "<article>{}</article>",
+            "<div>Sample browser print with words and punctuation.</div>".repeat(45)
+        )
+        .repeat(500)
+    );
+    std::fs::write(&src, html).unwrap();
+    let status = std::process::Command::new(chrome)
+        .args([
+            "--headless",
+            "--disable-background-networking",
+            "--no-pdf-header-footer",
+        ])
+        .arg(format!("--user-data-dir={}", dir.display()))
+        .arg(format!("--print-to-pdf={}", out.display()))
+        .arg(format!("file://{}", src.display()))
+        .status()
+        .unwrap();
+    let bytes = std::fs::read(out);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(status.success());
+    let doc = Parser::new().parse_content(&bytes.unwrap()).unwrap();
+    assert_eq!(doc.get_pages().unwrap().len(), 500);
+    assert!(!doc.get_text(None).unwrap().is_empty());
 }

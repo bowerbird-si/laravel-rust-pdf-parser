@@ -55,12 +55,12 @@ fn parse_document(path: &str) -> Result<(), laravel_rust_pdf_parser::PdfError> {
 | `Document::getFonts()` / `getFirstFont()` | `Document::get_fonts()` / `Document::get_first_font()` |
 | `Document::getTrailer()` | `Document::get_trailer() -> &Header` |
 | `Document::setObjects()` / `setTrailer()` / `init()` | `Document::set_objects()` / `set_trailer()` / `init()` |
-| `Page::getText()` | `Page::get_text() -> String` |
-| `Page::getTextArray()` | `Page::get_text_array() -> Vec<String>` |
+| `Page::getText()` | `Page::get_text() -> Result<String, PdfError>` |
+| `Page::getTextArray()` | `Page::get_text_array() -> Result<Vec<String>, PdfError>` |
 | `Page::getDetails($deep)` | `Page::get_details(bool)` |
 | `Page::getFonts()` / `getFont($id)` | `Page::get_fonts()` / `Page::get_font(&str)` |
 | `Page::getXObjects()` / `getXObject($id)` | `Page::get_xobjects()` / `Page::get_xobject(&str)` |
-| `Page::getDataTm()` | `Page::get_data_tm() -> Vec<TextMatrixEntry>` |
+| `Page::getDataTm()` | `Page::get_data_tm() -> Result<Vec<TextMatrixEntry>, PdfError>` |
 | `Page::getTextXY($x, $y, $xe, $ye)` | `Page::get_text_xy(Option<f64>, Option<f64>, f64, f64)` |
 | `Page::getPageNumber()` | `Page::page_number() -> usize` |
 | `Page::extractRawData()` / `getDataCommands()` | `Page::extract_raw_data()` / `Page::get_data_commands()` |

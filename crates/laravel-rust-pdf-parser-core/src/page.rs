@@ -155,25 +155,25 @@ impl<'doc> Page<'doc> {
     /// extracted text with trailing space; `Image` XObjects return `""`).
     ///
     /// PHP equivalent: `XObject\Form::getText(?Page $page)` / `XObject\Image::getText(?Page $page)`.
-    #[must_use]
-    pub fn get_xobject_text(&self, xobj: &PdfObject) -> String {
+    pub fn get_xobject_text(&self, xobj: &PdfObject) -> Result<String, crate::PdfError> {
         if *xobj.kind() != ObjectKind::FormXObject {
-            return String::new();
+            return Ok(String::new());
         }
         let mut visited = HashSet::new();
         visited.insert(self.id);
         visited.insert(xobj.id());
-        let text = self.extract_form_object_text(xobj, true, &mut visited, 1);
-        format!("{text} ")
+        let work = crate::budget::Extraction::default();
+        let text = self.extract_form_object_text(xobj, true, &mut visited, 1, &work);
+        work.check()?;
+        Ok(format!("{text} "))
     }
 
     /// Extracts all raw content-stream commands for this page.
     ///
     /// PHP equivalent: `Page::extractRawData()`.
-    #[must_use]
-    pub fn extract_raw_data(&self) -> Vec<ContentCommand> {
+    pub fn extract_raw_data(&self) -> Result<Vec<ContentCommand>, crate::PdfError> {
         let Some(stream) = self.resolve_contents() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         extract_raw_commands(&stream)
     }
@@ -181,17 +181,15 @@ impl<'doc> Page<'doc> {
     /// Extracts font-decoded content-stream commands for this page.
     ///
     /// PHP equivalent: `Page::extractDecodedRawData()`.
-    #[must_use]
-    pub fn extract_decoded_raw_data(&self) -> Vec<ContentCommand> {
+    pub fn extract_decoded_raw_data(&self) -> Result<Vec<ContentCommand>, crate::PdfError> {
         self.extract_raw_data()
     }
 
     /// Returns filtered text-positioning, graphics-state, font, and text-showing commands.
     ///
     /// PHP equivalent: `Page::getDataCommands()`.
-    #[must_use]
-    pub fn get_data_commands(&self) -> Vec<ContentCommand> {
-        filter_text_commands(&self.extract_raw_data())
+    pub fn get_data_commands(&self) -> Result<Vec<ContentCommand>, crate::PdfError> {
+        Ok(filter_text_commands(&self.extract_raw_data()?))
     }
 
     /// Extracts plain text from this page with positional whitespace heuristics enabled.
@@ -200,12 +198,18 @@ impl<'doc> Page<'doc> {
     /// present, or `""` when `/Contents` is missing (matching PHP `Page::getText()`).
     ///
     /// PHP equivalent: `Page::getText(?Page $page = null)`.
-    #[must_use]
-    pub fn get_text(&self) -> String {
+    pub fn get_text(&self) -> Result<String, crate::PdfError> {
+        let work = crate::budget::Extraction::default();
+        let text = self.text_counted(&work);
+        work.check()?;
+        Ok(text)
+    }
+    pub(crate) fn text_counted(&self, work: &crate::budget::Extraction) -> String {
         let Some(stream) = self.resolve_contents() else {
             return String::new();
         };
         let resolver = PageResolver {
+            work,
             page: self,
             id: self.id,
             use_page_fallback_fonts: true,
@@ -222,12 +226,13 @@ impl<'doc> Page<'doc> {
     /// Extracts decoded text fragments from this page without positional whitespace heuristics.
     ///
     /// PHP equivalent: `Page::getTextArray(?Page $page = null)`.
-    #[must_use]
-    pub fn get_text_array(&self) -> Vec<String> {
+    pub fn get_text_array(&self) -> Result<Vec<String>, crate::PdfError> {
+        let work = &crate::budget::Extraction::default();
         let Some(stream) = self.resolve_contents() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let resolver = PageResolver {
+            work,
             page: self,
             id: self.id,
             use_page_fallback_fonts: true,
@@ -235,19 +240,27 @@ impl<'doc> Page<'doc> {
         };
         let mut visited = HashSet::new();
         visited.insert(self.id);
-        extract_text_fragments(&stream, self.doc.config(), &resolver, false, &mut visited)
+        let parts = extract_text_fragments(&stream, self.doc.config(), &resolver, false, &mut visited);
+        work.check()?;
+        Ok(parts)
     }
 
     /// Extracts positioned transformation matrix entries for each text-showing operator on the
     /// page.
     ///
     /// PHP equivalent: `Page::getDataTm(?array $dataCommands = null)`.
-    #[must_use]
-    pub fn get_data_tm(&self) -> Vec<TextMatrixEntry> {
+    pub fn get_data_tm(&self) -> Result<Vec<TextMatrixEntry>, crate::PdfError> {
+        let work = &crate::budget::Extraction::default();
+        let result = self.positions(work);
+        work.check()?;
+        Ok(result)
+    }
+    fn positions(&self, work: &crate::budget::Extraction) -> Vec<TextMatrixEntry> {
         let Some(stream) = self.resolve_contents() else {
             return Vec::new();
         };
         let resolver = PageResolver {
+            work,
             page: self,
             id: self.id,
             use_page_fallback_fonts: true,
@@ -260,27 +273,27 @@ impl<'doc> Page<'doc> {
     /// tolerances. Returns an empty list if both `x` and `y` are `None`.
     ///
     /// PHP equivalent: `Page::getTextXY(?float $x, ?float $y, float $xError = 0, float $yError = 0)`.
-    #[must_use]
     pub fn get_text_xy(
         &self,
         x: Option<f64>,
         y: Option<f64>,
         x_error: f64,
         y_error: f64,
-    ) -> Vec<TextMatrixEntry> {
+    ) -> Result<Vec<TextMatrixEntry>, crate::PdfError> {
         if x.is_none() && y.is_none() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let xe = x_error.abs();
         let ye = y_error.abs();
-        self.get_data_tm()
+        Ok(self
+            .get_data_tm()?
             .into_iter()
             .filter(|entry| {
                 let x_ok = x.is_none_or(|xv| (entry.matrix[4] - xv).abs() <= xe);
                 let y_ok = y.is_none_or(|yv| (entry.matrix[5] - yv).abs() <= ye);
                 x_ok && y_ok
             })
-            .collect()
+            .collect())
     }
 
     fn effective_font_refs(&self) -> crate::document::PageFonts {
@@ -298,17 +311,18 @@ impl<'doc> Page<'doc> {
         remaining: &mut usize,
         work: &mut crate::budget::WorkBudget,
     ) -> Result<(), crate::PdfError> {
-        let mut seen = HashSet::new();
+        let mut visits = 0;
         let mut pending = vec![self.id];
         while let Some(h) = pending.pop() {
-            for (_, id) in self.doc.resources(h, false).pairs.iter().map(|(k, id)| (k, *id)) {
-                if !seen.insert(id) {
+            for &id in &self.doc.resources(h, false).forms {
+                if !work.seen.insert(id) {
                     continue;
                 }
                 if let Some(obj) = self.doc.get_object_by_id(id)
                     && *obj.kind() == ObjectKind::FormXObject
                 {
-                    crate::budget::charge(&mut work.forms, 1, 10000, crate::LimitKind::Forms)?;
+                    crate::budget::charge(&mut visits, 1, 10000, crate::LimitKind::Forms)?;
+                    crate::budget::charge(&mut work.forms, 1, 100000, crate::LimitKind::Forms)?;
                     let bytes = obj.content().unwrap_or_default();
                     *remaining =
                         remaining
@@ -317,7 +331,7 @@ impl<'doc> Page<'doc> {
                                 kind: crate::LimitKind::TotalDecodedBytes,
                                 limit: self.doc.config().max_total_decoded_bytes(),
                             })?;
-                    work.scan(bytes, false)?;
+
                     pending.push(obj.id());
                 }
             }
@@ -328,7 +342,7 @@ impl<'doc> Page<'doc> {
                 .resolve_object(item)
                 .and_then(|o| o.content())
                 .unwrap_or_default();
-            work.scan(bytes, false)?;
+
             let size = bytes.len();
             *remaining = remaining
                 .checked_sub(size.max(1))
@@ -408,11 +422,13 @@ impl<'doc> Page<'doc> {
         positional: bool,
         visited: &mut HashSet<ObjectId>,
         depth: usize,
+        work: &crate::budget::Extraction,
     ) -> String {
         let Some(stream) = xobj.content() else {
             return String::new();
         };
         let resolver = PageResolver {
+            work,
             page: self,
             id: xobj.id(),
             use_page_fallback_fonts: true,
@@ -424,6 +440,7 @@ impl<'doc> Page<'doc> {
 }
 
 struct PageResolver<'a, 'doc> {
+    work: &'a crate::budget::Extraction,
     page: &'a Page<'doc>,
     id: ObjectId,
     use_page_fallback_fonts: bool,
@@ -431,6 +448,9 @@ struct PageResolver<'a, 'doc> {
 }
 
 impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
+    fn work(&self) -> &crate::budget::Extraction {
+        self.work
+    }
     fn default_font(&self) -> Font {
         let own = self.page.doc.resources(self.id, true);
         if let Some((_, id)) = own.pairs.first()
@@ -521,7 +541,7 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
         }
         let text = self
             .page
-            .extract_form_object_text(obj, positional, visited, self.depth + 1);
+            .extract_form_object_text(obj, positional, visited, self.depth + 1, self.work);
         if text.is_empty() { None } else { Some(text) }
     }
 }
