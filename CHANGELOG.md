@@ -10,9 +10,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
-- Configurable document limits default to 700,000 values, 150,000 objects, 14,000,000 content tokens per extraction, 20,000 fonts and 100,000 XMP nodes.
-
-- Independent pure-Rust core crate `laravel-rust-pdf-parser-core` implementing PDF parsing, classic and PDF 1.5 cross-reference streams (with PNG predictors and compressed `/ObjStm` object streams), five bounded stream filters (`FlateDecode`, `LZWDecode`, `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`), font/encoding/`ToUnicode` CMap decoding, `/Info` and XMP metadata extraction, content-stream layout extraction (`get_text`, `get_text_array`, `get_data_tm`, `get_text_xy`), marked content (`/ActualText`, `/ReversedChars`), Form XObjects, and inline image skipping.
-- Laravel for Rust 0.7 adapter crate `laravel-rust-pdf-parser` with `PdfParserServiceProvider` and `PdfParserConfig`.
-- Committed `cargo-fuzz` targets (`fuzz_parse_content`, `fuzz_filters`, `fuzz_cmap_and_xmp`) with synthetic seed corpora and adversarial security tests.
-- Full conformance test suite against all 146 recorded PHP fixtures and complete user documentation in `docs/`.
+- Read PDF files with classic or compressed cross-reference tables, several revisions and object streams.
+- Decode Flate, LZW, ASCIIHex, ASCII85 and RunLength streams.
+- Extract text per document and per page (`get_text`, `get_text_array`), with positions (`get_data_tm`) or from a spot on the page
+  (`get_text_xy`).
+- Decode fonts with ToUnicode maps, the standard encodings and `/Differences`.
+- Read the document information and XMP metadata.
+- Limits for memory, objects, values and text, on by default: 32 MiB per stream, 128 MiB of decoded data, 150,000
+  objects and 14,000,000 content tokens per document.
+- A service provider and configuration for Laravel for Rust 0.7. `laravel-rust-pdf-parser-core` works without Laravel.

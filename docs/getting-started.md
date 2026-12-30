@@ -9,18 +9,16 @@ Install `laravel-rust-pdf-parser`, parse a PDF from bytes or disk, and bind `Par
 
 ## Installation
 
-Add the crate to `Cargo.toml`:
+Add the crate:
 
-```toml
-[dependencies]
-laravel-rust-pdf-parser = "0.1"
+```sh
+cargo add laravel-rust-pdf-parser@0.1.0
 ```
 
 To use the framework-free parser without `laravel-rust`, add `laravel-rust-pdf-parser-core` instead:
 
-```toml
-[dependencies]
-laravel-rust-pdf-parser-core = "0.1"
+```sh
+cargo add laravel-rust-pdf-parser-core@0.1.0
 ```
 
 ## Parse a PDF in memory

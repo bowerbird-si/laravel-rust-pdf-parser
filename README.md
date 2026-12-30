@@ -13,9 +13,8 @@ Run untrusted PDFs in a separate worker with a memory limit and a deadline. Pars
 
 ## Quick start
 
-```toml
-[dependencies]
-laravel-rust-pdf-parser = "0.1"
+```sh
+cargo add laravel-rust-pdf-parser@0.1.0
 ```
 
 ```rust
