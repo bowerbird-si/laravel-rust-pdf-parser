@@ -895,7 +895,7 @@ fn document_text_options() {
         assert!(matches!(
             doc.get_text(None),
             Err(PdfError::LimitExceeded {
-                kind: LimitKind::Values,
+                kind: LimitKind::TotalTokens | LimitKind::PageTokens,
                 ..
             })
         ));
@@ -939,7 +939,7 @@ fn page_work_options() {
         (
             "BT /F1 10 Tf (\\001) Tj ET",
             Config::new().with_max_page_tokens(7),
-            LimitKind::Values,
+            LimitKind::PageTokens,
         ),
     ] {
         let result = Parser::with_config(cfg)
@@ -959,4 +959,50 @@ fn page_work_options() {
             .unwrap();
         assert_eq!(d.get_text(None).unwrap(), "AB\n\nAB");
     }
+}
+
+#[test]
+fn text_decoding_options() {
+    for (ops, want) in [
+        ("BT /F1 12 Tf (AB) Tj ET", "xy"),
+        (
+            "/ReversedChars BMC BT (abc) Tj ET /ReversedChars BMC BT (def) Tj ET EMC EMC",
+            "cbafed",
+        ),
+        ("/ReversedChars BMC BT (abc) Tj ET", "cba"),
+        ("/ReversedChars BMC BT (abc) Tj ET /X Do EMC", "cbafed"),
+    ] {
+        let data=build_classic_pdf(&[
+ (1,"<< /Type /Catalog /Pages 2 0 R >>".into()),(2,"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into()),
+ (3,"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /X 8 0 R >> >> /Contents 4 0 R >>".into()),
+ (4,format!("<< /Length {} >>\nstream\n{ops}\nendstream",ops.len())),
+ (5,"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 6 0 R >>".into()),
+ (6,"<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences 7 0 R >>".into()),(7,"[65 /x /y]".into()),(8,"<< /Type /XObject /Subtype /Form /Length 14 >>\nstream\nBT (def) Tj ET\nendstream".into())
+ ],&[("Root","1 0 R")]);
+        let d = Parser::new().parse_content(&data).unwrap();
+        assert_eq!(d.get_text(None).unwrap(), format!("{want}\n\n{want}"), "{ops}");
+        let d = Parser::with_config(Config::new().with_max_text_decode_bytes(4))
+            .parse_content(&data)
+            .unwrap();
+        assert!(matches!(
+            d.get_text(None),
+            Err(PdfError::LimitExceeded {
+                kind: LimitKind::TextDecodeBytes,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn attribute_count() {
+    let packet = br#"<root a="1" b="2"/>"#;
+    assert!(matches!(
+        extract_xmp_metadata(packet, &Config::new().with_max_xmp_nodes(2)),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::XmpNodes,
+            ..
+        })
+    ));
+    assert!(extract_xmp_metadata(packet, &Config::new().with_max_xmp_nodes(3)).is_ok());
 }

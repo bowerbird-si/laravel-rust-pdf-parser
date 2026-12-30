@@ -136,13 +136,13 @@ fn parse_xmp_xml(xml: &str, config: &Config) -> Result<Option<BTreeMap<String, M
                 attrs,
                 self_closing,
                 next_pos,
-            }) = parse_start_tag(xml, pos)
+            }) = parse_start_tag(xml, pos, config.max_xmp_nodes().saturating_sub(total_nodes))
             else {
                 return Ok(None);
             };
             pos = next_pos;
 
-            total_nodes += 1;
+            total_nodes += 1 + attrs.len();
             if config.max_xmp_nodes() > 0 && total_nodes > config.max_xmp_nodes() {
                 return Err(PdfError::LimitExceeded {
                     kind: LimitKind::XmpNodes,
@@ -226,7 +226,7 @@ fn parse_xmp_xml(xml: &str, config: &Config) -> Result<Option<BTreeMap<String, M
 }
 
 fn deliver_frame(
-    frame: ElementFrame,
+    mut frame: ElementFrame,
     stack: &mut [ElementFrame],
     root_map: &mut BTreeMap<String, MetadataValue>,
 ) {
@@ -245,7 +245,7 @@ fn deliver_frame(
         return;
     }
 
-    let value_opt = finalize_frame_value(&frame);
+    let value_opt = finalize_frame_value(&mut frame);
     let Some(value) = value_opt else {
         return;
     };
@@ -264,20 +264,20 @@ fn deliver_frame(
     }
 }
 
-fn finalize_frame_value(frame: &ElementFrame) -> Option<MetadataValue> {
+fn finalize_frame_value(frame: &mut ElementFrame) -> Option<MetadataValue> {
     if !frame.list_items.is_empty() {
         if frame.list_items.len() == 1
             && let MetadataValue::String(ref s) = frame.list_items[0]
         {
             return Some(MetadataValue::String(s.clone()));
         }
-        return Some(MetadataValue::Array(frame.list_items.clone()));
+        return Some(MetadataValue::Array(std::mem::take(&mut frame.list_items)));
     }
     if !frame.children_map.is_empty() {
-        return Some(MetadataValue::Map(frame.children_map.clone()));
+        return Some(MetadataValue::Map(std::mem::take(&mut frame.children_map)));
     }
     if !frame.text.is_empty() {
-        return Some(MetadataValue::String(frame.text.clone()));
+        return Some(MetadataValue::String(std::mem::take(&mut frame.text)));
     }
     if frame.has_child_elements {
         return Some(MetadataValue::String(String::new()));
@@ -292,7 +292,7 @@ struct StartTag {
     next_pos: usize,
 }
 
-fn parse_start_tag(xml: &str, start: usize) -> Option<StartTag> {
+fn parse_start_tag(xml: &str, start: usize, remaining: usize) -> Option<StartTag> {
     let bytes = xml.as_bytes();
     if bytes.get(start) != Some(&b'<') {
         return None;
@@ -372,6 +372,14 @@ fn parse_start_tag(xml: &str, start: usize) -> Option<StartTag> {
         let val = decode_xml_entities(&xml[val_start..pos]);
         pos += 1;
         attrs.push((attr_name, val));
+        if attrs.len() >= remaining {
+            return Some(StartTag {
+                name: tag_name,
+                attrs,
+                self_closing: true,
+                next_pos: pos,
+            });
+        }
     }
 }
 

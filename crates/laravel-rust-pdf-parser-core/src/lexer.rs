@@ -446,12 +446,20 @@ pub fn parse_element_at(
     )
 }
 pub(crate) struct ValueCounter {
+    scanned: usize,
     used: usize,
     limit: usize,
 }
 impl ValueCounter {
+    pub fn scan(&mut self, n: usize) -> Result<(), crate::PdfError> {
+        crate::budget::charge(&mut self.scanned, n, 256 << 20, crate::LimitKind::XRefScanBytes)
+    }
     pub fn new(limit: usize) -> Self {
-        Self { used: 0, limit }
+        Self {
+            scanned: 0,
+            used: 0,
+            limit,
+        }
     }
     pub fn check(&self) -> Result<(), crate::PdfError> {
         if self.used > self.limit {
@@ -518,10 +526,6 @@ pub(crate) fn element_counted(
             continue;
         }
 
-        count.used += 1;
-        if count.used > count.limit {
-            return None;
-        }
         if pos >= input.len() {
             // Unclosed containers: close them gracefully instead of panicking.
             if let Some(frame) = stack.pop() {
@@ -552,6 +556,21 @@ pub(crate) fn element_counted(
             }
         }
 
+        // A dictionary key and its value make one entry.
+        if !(input[pos] == b'/'
+            && matches!(
+                stack.last(),
+                Some(Frame::Dict {
+                    pending_key: None,
+                    ..
+                })
+            ))
+        {
+            count.used += 1;
+            if count.used > count.limit {
+                return None;
+            }
+        }
         // Open nested array `[`.
         if input[pos] == b'[' {
             if stack.len() >= max_nesting_depth {

@@ -94,7 +94,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-pdf-parser/blob/mai
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-71 tests · 144 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+74 tests · 144 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

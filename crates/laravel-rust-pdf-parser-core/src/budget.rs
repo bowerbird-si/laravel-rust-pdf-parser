@@ -64,6 +64,7 @@ pub(crate) struct Extraction {
     config: crate::Config,
     pub scanned: Cell<usize>,
     pub forms: Cell<usize>,
+    decoded: Cell<usize>,
     pub bytes: Cell<usize>,
     pub lookahead: Cell<usize>,
 }
@@ -76,6 +77,9 @@ impl Extraction {
     }
     pub fn limit(&self) -> usize {
         self.config.max_page_tokens()
+    }
+    pub fn decode(&self, n: usize) -> bool {
+        Self::add(&self.decoded, n, self.config.max_text_decode_bytes())
     }
     pub fn scan_limit(&self) -> usize {
         self.config.max_scan_bytes()
@@ -98,7 +102,12 @@ impl Extraction {
     }
     pub fn check(&self) -> Result<(), PdfError> {
         for (used, limit, kind) in [
-            (self.tokens.get(), self.limit(), LimitKind::Values),
+            (self.tokens.get(), self.limit(), LimitKind::PageTokens),
+            (
+                self.decoded.get(),
+                self.config.max_text_decode_bytes(),
+                LimitKind::TextDecodeBytes,
+            ),
             (self.scanned.get(), self.scan_limit(), LimitKind::ScanBytes),
             (self.forms.get(), self.form_limit(), LimitKind::Forms),
             (self.lookahead.get(), self.inline_limit(), LimitKind::InlineBytes),

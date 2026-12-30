@@ -13,7 +13,7 @@ pub const DEFAULT_MAX_NESTING_DEPTH: usize = 5000;
 /// Default maximum cross-reference entries per document.
 pub const DEFAULT_MAX_XREF_ENTRIES: usize = 1_000_000;
 /// Default maximum indirect objects per document (including compressed object streams).
-pub const DEFAULT_MAX_OBJECTS: usize = 100_000;
+pub const DEFAULT_MAX_OBJECTS: usize = 300_000;
 /// Default maximum `/Prev` cross-reference section chain hops.
 pub const DEFAULT_MAX_XREF_SECTIONS: usize = 1024;
 /// Default maximum indirect reference resolution hops.
@@ -79,6 +79,7 @@ pub struct Config {
     max_values: usize,
     max_page_tokens: usize,
     max_content_references: usize,
+    max_text_decode_bytes: usize,
     max_scan_bytes: usize,
     max_inline_bytes: usize,
     max_forms: usize,
@@ -113,6 +114,7 @@ impl Config {
             ("max_values", self.max_values),
             ("max_page_tokens", self.max_page_tokens),
             ("max_content_references", self.max_content_references),
+            ("max_text_decode_bytes", self.max_text_decode_bytes),
             ("max_scan_bytes", self.max_scan_bytes),
             ("max_inline_bytes", self.max_inline_bytes),
             ("max_forms", self.max_forms),
@@ -157,6 +159,7 @@ impl Config {
             max_values: 2_000_000,
             max_page_tokens: 1_000_000,
             max_content_references: 1_000_000,
+            max_text_decode_bytes: 128 << 20,
             max_scan_bytes: 268_435_456,
             max_inline_bytes: 33_554_432,
             max_forms: 100_000,
@@ -631,6 +634,20 @@ impl Config {
     #[must_use]
     pub fn with_max_forms(mut self, limit: usize) -> Self {
         self.max_forms = limit;
+        self
+    }
+}
+
+impl Config {
+    /// Returns the cumulative input and output allowance for decoding text.
+    #[must_use]
+    pub fn max_text_decode_bytes(&self) -> usize {
+        self.max_text_decode_bytes
+    }
+    /// Sets the cumulative input and output allowance for decoding text.
+    #[must_use]
+    pub fn with_max_text_decode_bytes(mut self, n: usize) -> Self {
+        self.max_text_decode_bytes = n;
         self
     }
 }

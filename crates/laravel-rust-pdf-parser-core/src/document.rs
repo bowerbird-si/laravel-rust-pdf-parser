@@ -250,7 +250,7 @@ impl Document {
         encoding_ids.dedup();
         for id in encoding_ids {
             if let Some(obj) = self.get_object_by_id(id)
-                && let Ok(enc) = Encoding::from_header(obj.header())
+                && let Ok(enc) = self.encoding_from_header(obj.header())
             {
                 self.encodings.insert(id, Arc::new(enc));
             }
@@ -355,10 +355,22 @@ impl Document {
         ))
     }
 
+    fn encoding_from_header(&self, h: &Header) -> Result<Encoding, PdfError> {
+        if let Some(obj) = self.resolve_object(h.get("Differences")) {
+            let mut resolved = h.clone();
+            resolved.set(
+                "Differences",
+                Element::Array(obj.header().elements().iter().map(|(_, el)| el.clone()).collect()),
+            );
+            Encoding::from_header(&resolved)
+        } else {
+            Encoding::from_header(h)
+        }
+    }
     fn resolve_font_encoding(&self, el: &Element) -> (Option<String>, Option<Arc<Encoding>>) {
         match el {
             Element::Name(name) => (Some(name.clone()), None),
-            Element::Dict(dict) => match Encoding::from_header(dict) {
+            Element::Dict(dict) => match self.encoding_from_header(dict) {
                 Ok(enc) => (Some(enc.base_encoding().to_owned()), Some(Arc::new(enc))),
                 Err(_) => (dict.get("BaseEncoding").as_name().map(str::to_owned), None),
             },
@@ -690,10 +702,10 @@ impl Document {
         }
         let pages = self.wrap_pages(items.clone());
         let limit = self.config.max_total_decoded_bytes();
-        if limit != 0 {
+        {
             let mut work = crate::budget::WorkBudget::default();
             for page in &pages {
-                let mut remaining = limit;
+                let mut remaining = if limit == 0 { usize::MAX } else { limit };
                 page.charge_contents(&mut remaining, &mut work)?;
             }
         }
@@ -738,7 +750,7 @@ impl Document {
                 &mut tokens,
                 work.tokens.get(),
                 self.config.max_total_tokens(),
-                crate::LimitKind::Values,
+                crate::LimitKind::TotalTokens,
             )?;
 
             crate::budget::charge(

@@ -568,14 +568,8 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
 }
 
 fn is_content_array(obj: &PdfObject) -> bool {
-    !obj.header().is_empty()
-        && obj
-            .header()
-            .elements()
-            .iter()
-            .all(|(k, v)| k.bytes().all(|b| b.is_ascii_digit()) && v.as_xref().is_some())
+    obj.is_content_array()
 }
-
 pub(crate) fn clean_numeric_key(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))

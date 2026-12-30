@@ -101,8 +101,10 @@ pub struct Font {
     has_descendant_fonts: bool,
     first_char: Option<u32>,
     last_char: Option<u32>,
+    width_index: std::sync::OnceLock<WidthIndex>,
     widths: Arc<[f64]>,
 }
+type WidthIndex = (HashMap<String, u32>, Vec<(u32, u32, u32)>);
 
 impl Default for Font {
     fn default() -> Self {
@@ -122,6 +124,7 @@ impl Font {
             encoding: None,
             cmap: None,
             custom_table: None,
+            width_index: Default::default(),
             has_descendant_fonts: false,
             first_char: None,
             last_char: None,
@@ -163,6 +166,7 @@ impl Font {
             encoding,
             cmap,
             custom_table: None,
+            width_index: Default::default(),
             has_descendant_fonts,
             first_char,
             last_char,
@@ -235,6 +239,7 @@ impl Font {
     ///
     /// PHP equivalent: `Font::setTable(array $table)`.
     pub fn set_table(&mut self, table: HashMap<u32, String>) {
+        self.width_index.take();
         self.custom_table = Some(table);
     }
 
@@ -278,6 +283,13 @@ impl Font {
         work.finish(self.content_counted(bytes, &work))
     }
     pub(crate) fn content_counted(&self, bytes: &[u8], work: &crate::budget::Extraction) -> String {
+        if !work.decode(bytes.len()) {
+            return String::new();
+        }
+        let s = self.decode_bytes(bytes, work);
+        if work.decode(s.len()) { s } else { String::new() }
+    }
+    fn decode_bytes(&self, bytes: &[u8], work: &crate::budget::Extraction) -> String {
         if bytes.is_empty() {
             return String::new();
         }
@@ -447,22 +459,25 @@ impl Font {
         };
 
         // Invert translation table: UTF-8 string -> character code.
-        let mut reverse: HashMap<&str, u32> = HashMap::new();
-        if let Some(ref custom) = self.custom_table {
-            for (&code, val) in custom {
-                reverse.entry(val.as_str()).or_insert(code);
+        let (reverse, spans) = self.width_index.get_or_init(|| {
+            let mut reverse: HashMap<String, u32> = HashMap::new();
+            if let Some(ref custom) = self.custom_table {
+                for (&code, val) in custom {
+                    reverse.entry(val.clone()).or_insert(code);
+                }
+            } else if let Some(ref cmap) = self.cmap {
+                for (&code, val) in &cmap.table {
+                    reverse.entry(val.clone()).or_insert(code);
+                }
             }
-        } else if let Some(ref cmap) = self.cmap {
-            for (&code, val) in &cmap.table {
-                reverse.entry(val.as_str()).or_insert(code);
-            }
-        }
 
-        let spans = self
-            .cmap
-            .as_ref()
-            .map(|map| map.width_ranges())
-            .unwrap_or_default();
+            let spans = self
+                .cmap
+                .as_ref()
+                .map(|map| map.width_ranges())
+                .unwrap_or_default();
+            (reverse, spans)
+        });
         let mut total = 0.0f64;
         let mut found_any = false;
 

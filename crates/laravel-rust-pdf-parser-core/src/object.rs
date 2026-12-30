@@ -70,6 +70,7 @@ impl ObjectKind {
 /// PHP equivalent: `Smalot\PdfParser\PDFObject`.
 #[derive(Clone, Debug)]
 pub struct PdfObject {
+    content_array: bool,
     id: ObjectId,
     header: Header,
     content: Option<Vec<u8>>,
@@ -78,6 +79,9 @@ pub struct PdfObject {
 }
 
 impl PdfObject {
+    pub(crate) fn is_content_array(&self) -> bool {
+        self.content_array
+    }
     /// Creates a new indirect PDF object, automatically specializing its [`ObjectKind`] from
     /// `header`.
     ///
@@ -85,7 +89,13 @@ impl PdfObject {
     #[must_use]
     pub fn new(id: ObjectId, header: Header, content: Option<Vec<u8>>) -> Self {
         let kind = ObjectKind::from_header(&header);
+        let content_array = !header.is_empty()
+            && header
+                .elements()
+                .iter()
+                .all(|(k, v)| k.bytes().all(|b| b.is_ascii_digit()) && v.as_xref().is_some());
         Self {
+            content_array,
             id,
             header,
             content,
@@ -103,7 +113,13 @@ impl PdfObject {
         remaining_filters: Vec<String>,
     ) -> Self {
         let kind = ObjectKind::from_header(&header);
+        let content_array = !header.is_empty()
+            && header
+                .elements()
+                .iter()
+                .all(|(k, v)| k.bytes().all(|b| b.is_ascii_digit()) && v.as_xref().is_some());
         Self {
+            content_array,
             id,
             header,
             content,

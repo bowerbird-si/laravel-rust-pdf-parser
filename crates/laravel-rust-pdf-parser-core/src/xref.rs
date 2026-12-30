@@ -20,6 +20,7 @@ pub(crate) struct RawParsedObject {
 }
 
 struct ParsedIndirect<'a> {
+    scan_end: usize,
     header: Header,
     raw_element: Option<Element>,
     raw_stream: Option<&'a [u8]>,
@@ -148,6 +149,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             header,
             raw_element,
             raw_stream,
+            ..
         }) = parse_indirect_object_at(&data[..end], offset, config.max_nesting_depth(), &mut count)
         {
             let idx = staged.len();
@@ -163,26 +165,17 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     }
 
     // Helper to resolve an indirect Element reference (e.g. /Length or /Filter) safely.
-    let resolve_staged_element = |el: &Element| -> Option<Element> {
-        let mut current = el;
-        let mut visited = HashSet::new();
+    let resolve_staged_element = |id: ObjectId| {
+        let mut current = id;
         for _ in 0..config.max_indirection_depth() {
-            let Element::XRef(ref_id) = current else {
-                return Some(current.clone());
-            };
-            if !visited.insert(ref_id) {
-                return None;
-            }
-            let &idx = staged_index.get(ref_id)?;
-            if let Some(ref raw_el) = staged[idx].raw_element {
-                current = raw_el;
-            } else {
-                return Some(Element::Dict(staged[idx].header.clone()));
+            let item = &staged[*staged_index.get(&current)?];
+            match item.raw_element.as_ref() {
+                Some(Element::XRef(next)) => current = *next,
+                value => return Some((value, &item.header)),
             }
         }
         None
     };
-
     // Pass 2: decode streams and build objects.
     let mut object_map: HashMap<ObjectId, RawParsedObject> = HashMap::with_capacity(staged.len());
     let mut object_order: Vec<ObjectId> = Vec::with_capacity(staged.len());
@@ -203,7 +196,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
                 let length_hint = match length.as_xref() {
                     Some(id) => *lengths
                         .entry(id)
-                        .or_insert_with(|| resolve_staged_element(length).and_then(|e| e.as_usize())),
+                        .or_insert_with(|| resolve_staged_element(id).and_then(|(el, _)| el?.as_usize())),
                     None => length.as_usize(),
                 };
                 let trimmed_slice = slice_stream_by_length(raw_slice, length_hint);
@@ -374,6 +367,7 @@ fn parse_xref_chain(
 
         let mut pos = offset;
         skip_ws_and_comments(data, &mut pos);
+        values.scan(pos - offset)?;
 
         let mut section = HashMap::new();
         let section_trailer = if data.get(pos..pos + 4) == Some(b"xref") {
@@ -403,6 +397,7 @@ fn parse_xref_chain(
         {
             let mut stm_pos = xref_stm_off;
             skip_ws_and_comments(data, &mut stm_pos);
+            values.scan(stm_pos - xref_stm_off)?;
             if parse_obj_header_prefix(data, stm_pos).is_some() {
                 let mut supplement = HashMap::new();
                 let _ = parse_xref_stream_section(
@@ -465,6 +460,7 @@ fn parse_classic_xref_section(
     entries: &mut HashMap<ObjectId, XrefEntry>,
     values: &mut lexer::ValueCounter,
 ) -> Result<Header, PdfError> {
+    let section_start = pos;
     loop {
         skip_ws_and_comments(data, &mut pos);
         if pos >= data.len() {
@@ -530,7 +526,8 @@ fn parse_classic_xref_section(
     skip_ws_and_comments(data, &mut pos);
     let parsed = lexer::header_counted(&data[pos..], config.max_nesting_depth(), values);
     values.check()?;
-    let (trailer, _) = parsed.map_err(|_| PdfError::MissingTrailer)?;
+    let (trailer, consumed) = parsed.map_err(|_| PdfError::MissingTrailer)?;
+    values.scan(pos - section_start + consumed)?;
     Ok(trailer)
 }
 
@@ -546,7 +543,10 @@ fn parse_xref_stream_section(
     let parsed = parse_indirect_object_at(data, offset, config.max_nesting_depth(), values);
     values.check()?;
     let ParsedIndirect {
-        header, raw_stream, ..
+        header,
+        raw_stream,
+        scan_end,
+        ..
     } = parsed.ok_or_else(|| PdfError::InvalidXref("Malformed cross-reference stream object".to_owned()))?;
 
     if header.get("Type").as_name() != Some("XRef") {
@@ -558,9 +558,10 @@ fn parse_xref_stream_section(
     let raw_slice =
         raw_stream.ok_or_else(|| PdfError::InvalidXref("Cross-reference stream missing body".to_owned()))?;
     let length_hint = header.get("Length").as_usize();
+    values.scan(scan_end - offset)?;
     let trimmed = slice_stream_by_length(raw_slice, length_hint);
 
-    let no_resolve = |el: &Element| Some(el.clone());
+    let no_resolve = |_: ObjectId| None;
     let filters = extract_filter_names(&header, &no_resolve);
     let parms = extract_decode_parms(&header, &no_resolve);
 
@@ -738,6 +739,7 @@ fn parse_indirect_object_at<'a>(
     pos = next_pos;
     skip_ws_and_comments(data, &mut pos);
 
+    let mut scan_end = pos;
     let raw_stream = if data.get(pos..pos + 6) == Some(b"stream") {
         let mut s_start = pos + 6;
         // ISO 32000-1 §7.3.8.1: `stream` followed by CRLF or LF (some generators emit CR).
@@ -749,31 +751,33 @@ fn parse_indirect_object_at<'a>(
 
         // Locate `endstream`, preferring `/Length` hint if valid so binary payloads containing
         // literal "endstream" don't truncate early when Length is accurate.
-        let s_end = find_stream_end(data, s_start, header.get("Length").as_usize());
+        let (s_end, end) = find_stream_end(data, s_start, header.get("Length").as_usize());
+        scan_end = end;
         Some(&data[s_start..s_end])
     } else {
         None
     };
 
     Some(ParsedIndirect {
+        scan_end,
         header,
         raw_element,
         raw_stream,
     })
 }
 
-fn find_stream_end(data: &[u8], start: usize, direct_length: Option<usize>) -> usize {
+fn find_stream_end(data: &[u8], start: usize, direct_length: Option<usize>) -> (usize, usize) {
     if let Some(len) = direct_length
         && let Some(candidate_end) = start.checked_add(len)
         && candidate_end <= data.len()
     {
         let mut check = candidate_end;
         // Allow optional EOL whitespace before `endstream`.
-        while check < data.len() && matches!(data[check], b'\r' | b'\n' | b' ') {
+        while check - candidate_end < 8 && check < data.len() && matches!(data[check], b'\r' | b'\n' | b' ') {
             check += 1;
         }
         if data.get(check..check + 9) == Some(b"endstream") {
-            return candidate_end;
+            return (candidate_end, check + 9);
         }
     }
 
@@ -785,11 +789,11 @@ fn find_stream_end(data: &[u8], start: usize, direct_length: Option<usize>) -> u
         } else if end > start && matches!(data[end - 1], b'\n' | b'\r') {
             end -= 1;
         }
-        end
+        (end, start + rel_end + 9)
     } else if let Some(rel_end) = find_subslice(&data[start..], b"endobj") {
-        start + rel_end
+        (start + rel_end, data.len())
     } else {
-        data.len()
+        (data.len(), data.len())
     }
 }
 
@@ -804,39 +808,47 @@ fn slice_stream_by_length(raw: &[u8], length_hint: Option<usize>) -> &[u8] {
     }
 }
 
-fn extract_filter_names(header: &Header, resolve: &dyn Fn(&Element) -> Option<Element>) -> Vec<String> {
-    let Some(el) = resolve(header.get("Filter")) else {
-        return Vec::new();
-    };
-    match &el {
-        Element::Name(name) => vec![name.clone()],
-        Element::Array(items) => items
+type Resolver<'a> = dyn Fn(ObjectId) -> Option<(Option<&'a Element>, &'a Header)> + 'a;
+fn resolved_value<'a>(el: &'a Element, resolve: &Resolver<'a>) -> Option<&'a Element> {
+    if let Element::XRef(id) = el {
+        resolve(*id)?.0
+    } else {
+        Some(el)
+    }
+}
+fn resolved_dict<'a>(el: &'a Element, resolve: &Resolver<'a>) -> Option<&'a Header> {
+    if let Element::XRef(id) = el {
+        let (value, h) = resolve(*id)?;
+        value.is_none().then_some(h)
+    } else {
+        el.as_dict()
+    }
+}
+fn extract_filter_names<'a>(header: &'a Header, resolve: &Resolver<'a>) -> Vec<String> {
+    match resolved_value(header.get("Filter"), resolve) {
+        Some(Element::Name(name)) => vec![name.clone()],
+        Some(Element::Array(items)) => items
             .iter()
             .take(65)
-            .filter_map(|item| resolve(item).and_then(|e| e.as_name().map(str::to_owned)))
+            .filter_map(|v| resolved_value(v, resolve)?.as_name().map(str::to_owned))
             .collect(),
         _ => Vec::new(),
     }
 }
-
-fn extract_decode_parms(
-    header: &Header,
-    resolve: &dyn Fn(&Element) -> Option<Element>,
-) -> Vec<Option<DecodeParams>> {
-    let Some(el) = resolve(header.get("DecodeParms")) else {
-        return Vec::new();
-    };
-    match &el {
-        Element::Dict(dict) => vec![Some(header_to_decode_params(dict))],
-        Element::Array(items) => items
+fn extract_decode_parms<'a>(header: &'a Header, resolve: &Resolver<'a>) -> Vec<Option<DecodeParams>> {
+    let el = header.get("DecodeParms");
+    if let Some(dict) = resolved_dict(el, resolve) {
+        return vec![Some(header_to_decode_params(dict))];
+    }
+    match resolved_value(el, resolve) {
+        Some(Element::Array(items)) => items
             .iter()
             .take(65)
-            .map(|item| resolve(item).and_then(|e| e.as_dict().map(header_to_decode_params)))
+            .map(|v| resolved_dict(v, resolve).map(header_to_decode_params))
             .collect(),
         _ => Vec::new(),
     }
 }
-
 fn header_to_decode_params(dict: &Header) -> DecodeParams {
     let mut p = DecodeParams::default();
     if let Some(v) = dict.get("Predictor").as_usize() {
@@ -1175,4 +1187,19 @@ fn object_stream_index() {
         .is_ok()
     );
     assert_eq!(objects[&id].header.get("A"), &Element::Numeric(2.0));
+}
+
+#[test]
+fn section_allowance() {
+    let mut values = lexer::ValueCounter::new(10);
+    assert!(values.scan(256 << 20).is_ok());
+    assert!(matches!(
+        values.scan(1),
+        Err(PdfError::LimitExceeded {
+            kind: LimitKind::XRefScanBytes,
+            ..
+        })
+    ));
+    let (end, read) = find_stream_end(b"abc            endstream", 0, Some(3));
+    assert_eq!((end, read), (15, 24));
 }

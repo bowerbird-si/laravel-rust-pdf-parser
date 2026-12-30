@@ -12,6 +12,14 @@ pub enum LimitKind {
     Filters,
     /// Total structural and content tokens.
     Values,
+    /// Maximum xref scan bytes.
+    XRefScanBytes,
+    /// Maximum total tokens.
+    TotalTokens,
+    /// Maximum page tokens.
+    PageTokens,
+    /// Maximum text decode bytes.
+    TextDecodeBytes,
     /// Maximum inline image header and unsuccessful search bytes.
     InlineBytes,
     /// Maximum content bytes scanned.
@@ -60,6 +68,10 @@ impl fmt::Display for LimitKind {
             Self::ContentReferences => "max_content_references",
             Self::ScanBytes => "max_scan_bytes",
             Self::InlineBytes => "max_inline_bytes",
+            Self::TextDecodeBytes => "max_text_decode_bytes",
+            Self::PageTokens => "max_page_tokens",
+            Self::TotalTokens => "max_total_tokens",
+            Self::XRefScanBytes => "max_xref_scan_bytes",
             Self::Values => "max_values",
             Self::Forms => "max_forms",
             Self::TextBytes => "max_text_bytes",

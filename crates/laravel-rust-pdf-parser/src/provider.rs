@@ -44,6 +44,8 @@ pub struct PdfParserConfig {
     pub max_total_tokens: usize,
     /// Maximum page content references.
     pub max_content_references: usize,
+    /// Maximum input and output bytes across text decoding attempts.
+    pub max_text_decode_bytes: usize,
     /// Maximum content bytes scanned.
     pub max_scan_bytes: usize,
     /// Maximum inline image header and unsuccessful search bytes.
@@ -77,6 +79,7 @@ impl Default for PdfParserConfig {
             max_page_tokens: Config::default().max_page_tokens(),
             max_total_tokens: Config::default().max_total_tokens(),
             max_content_references: Config::default().max_content_references(),
+            max_text_decode_bytes: Config::default().max_text_decode_bytes(),
             max_scan_bytes: Config::default().max_scan_bytes(),
             max_inline_bytes: Config::default().max_inline_bytes(),
             max_forms: Config::default().max_forms(),
@@ -105,6 +108,7 @@ impl PdfParserConfig {
             .with_max_page_tokens(self.max_page_tokens)
             .with_max_total_tokens(self.max_total_tokens)
             .with_max_content_references(self.max_content_references)
+            .with_max_text_decode_bytes(self.max_text_decode_bytes)
             .with_max_scan_bytes(self.max_scan_bytes)
             .with_max_inline_bytes(self.max_inline_bytes)
             .with_max_forms(self.max_forms)
@@ -162,6 +166,9 @@ impl ServiceProvider for PdfParserServiceProvider {
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_CONTENT_REFERENCES") {
             section.max_content_references = v;
+        }
+        if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_TEXT_DECODE_BYTES") {
+            section.max_text_decode_bytes = v;
         }
         if let Some(v) = env.get::<usize>("PDF_PARSER_MAX_SCAN_BYTES") {
             section.max_scan_bytes = v;

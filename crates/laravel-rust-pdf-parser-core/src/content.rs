@@ -491,14 +491,7 @@ fn extract_commands(
                         }
                         McFrame::ReversedChars => {
                             reversed -= 1;
-                            for frag in output.iter_mut().skip(reverse_from) {
-                                // Preserve leading positional whitespace, reverse the text body.
-                                let trimmed_start = frag.trim_start_matches(['\n', '\t', ' ']);
-                                let prefix_len = frag.len() - trimmed_start.len();
-                                let prefix = &frag[..prefix_len];
-                                let body_rev: String = trimmed_start.chars().rev().collect();
-                                *frag = format!("{prefix}{body_rev}");
-                            }
+                            reverse_fragments(&mut output, reverse_from);
                             reverse_from = output.len();
                         }
                     }
@@ -596,7 +589,20 @@ fn extract_commands(
         }
     }
 
+    if reversed > 0 {
+        reverse_fragments(&mut output, reverse_from)
+    }
     output
+}
+fn reverse_fragments(output: &mut [String], reverse_from: usize) {
+    for frag in output.iter_mut().skip(reverse_from) {
+        // Preserve leading positional whitespace, reverse the text body.
+        let trimmed_start = frag.trim_start_matches(['\n', '\t', ' ']);
+        let prefix_len = frag.len() - trimmed_start.len();
+        let prefix = &frag[..prefix_len];
+        let body_rev: String = trimmed_start.chars().rev().collect();
+        *frag = format!("{prefix}{body_rev}");
+    }
 }
 
 /// Extracts positioned text matrix entries (`getDataTm`).
@@ -928,6 +934,9 @@ fn decode_actual_text(ops: &[TextOperand], font: &Font, work: &Extraction) -> St
                 let unescaped = unescape_literal_string(raw);
                 let bytes = decode_utf16be_if_bom(&unescaped);
                 if let Ok(s) = std::str::from_utf8(&bytes) {
+                    if !work.decode(bytes.len() * 2) {
+                        return String::new();
+                    }
                     out.push_str(s);
                 } else {
                     out.push_str(&font.content_counted(&bytes, work));
@@ -937,6 +946,9 @@ fn decode_actual_text(ops: &[TextOperand], font: &Font, work: &Extraction) -> St
                 let decoded = crate::font::decode_raw_hex_bytes(raw);
                 let bytes = decode_utf16be_if_bom(&decoded);
                 if let Ok(s) = std::str::from_utf8(&bytes) {
+                    if !work.decode(bytes.len() * 2) {
+                        return String::new();
+                    }
                     out.push_str(s);
                 } else {
                     out.push_str(&font.content_counted(&bytes, work));
