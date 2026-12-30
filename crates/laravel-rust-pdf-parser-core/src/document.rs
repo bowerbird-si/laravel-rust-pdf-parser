@@ -299,7 +299,7 @@ impl Document {
             if let Some(obj) = self.get_object_by_id(id)
                 && let Ok(enc) = self.encoding_from_header(obj.header())
             {
-                self.encodings.insert(id, Arc::new(enc));
+                self.encodings.insert(id, Arc::new(enc.indirect()));
             }
         }
 

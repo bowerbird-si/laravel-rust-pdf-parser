@@ -66,10 +66,7 @@ pub fn is_binary_content_stream(stream: &[u8]) -> bool {
             prefix_end = i;
             break;
         }
-        if stream[i..].starts_with(b"ID ")
-            || stream[i..].starts_with(b"ID\n")
-            || stream[i..].starts_with(b"ID\r")
-        {
+        if stream[i..].starts_with(b"ID") && stream.get(i + 2).is_some_and(|&b| is_pdf_whitespace(b)) {
             prefix_end = i;
             break;
         }
@@ -348,7 +345,7 @@ fn extract_commands(
     let all_fonts = resolver.all_fonts();
 
     let mut cm = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let mut cm_stack: Vec<[f64; 6]> = Vec::new();
+    let mut cm_stack = Vec::new();
     let mut tm = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut td_x = 0.0f64;
     let mut td_y = 0.0f64;
@@ -377,15 +374,15 @@ fn extract_commands(
 
     for (ci, cmd) in commands.iter().enumerate() {
         match cmd.operator.as_str() {
-            "q" => cm_stack.push(cm),
+            "q" => cm_stack.push((cm, current_font.clone(), current_font_size)),
             "Q" => {
                 if let Some(prev_cm) = cm_stack.pop() {
-                    cm = prev_cm;
+                    (cm, current_font, current_font_size) = prev_cm;
                 }
             }
             "cm" => {
                 if let Some(m) = extract_matrix_operands(&cmd.operands) {
-                    cm = multiply_matrix(m, cm);
+                    cm = m;
                 }
             }
             "BT" => {
@@ -397,9 +394,8 @@ fn extract_commands(
             "ET" => {}
             "Tm" => {
                 if let Some(m) = extract_matrix_operands(&cmd.operands) {
+                    // PHP keeps the accumulated Td offset until the next BT.
                     tm = m;
-                    td_x = 0.0;
-                    td_y = 0.0;
                 }
             }
             "Td" => {

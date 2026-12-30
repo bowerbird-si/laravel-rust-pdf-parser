@@ -303,21 +303,30 @@ impl Font {
         //    translate_char(chunk, false) per SPEC §3.7 (raw-byte passthrough on unmapped codes).
         if self.custom_table.is_some() || self.cmap.is_some() {
             let chunk_len = self.cmap.as_ref().map_or(1, |c| c.from_bytes).max(1);
-            let mut out = String::new();
-            let mut i = 0;
-            while i < bytes.len() {
-                let end = (i + chunk_len).min(bytes.len());
-                let chunk = &bytes[i..end];
-                let mapped = self.translate_char(chunk, false);
-                if !crate::budget::Extraction::add(&work.bytes, mapped.len(), 16 << 20) {
+            let mut out = Vec::new();
+            for chunk in bytes.chunks(chunk_len) {
+                let code = chunk.iter().fold(0u32, |acc, &v| (acc << 8) | u32::from(v));
+                let mapped = self
+                    .custom_table
+                    .as_ref()
+                    .and_then(|t| t.get(&code).cloned())
+                    .or_else(|| self.cmap.as_ref().and_then(|m| m.lookup(code)));
+                let mapped = mapped.or_else(|| {
+                    (chunk.len() == 1
+                        && self
+                            .encoding
+                            .as_ref()
+                            .is_some_and(|e| e.base_encoding() == "WinAnsiEncoding"))
+                    .then(|| self.translate_char(chunk, false))
+                });
+                let b = mapped.as_ref().map_or(chunk, String::as_bytes);
+                if !crate::budget::Extraction::add(&work.bytes, b.len(), 16 << 20) {
                     return String::new();
                 }
-                out.push_str(&mapped);
-                i = end;
+                out.extend_from_slice(b);
             }
-            return out;
+            return String::from_utf8_lossy(&out).into_owned();
         }
-
         // 3. Encoding dictionary or named encoding.
         if let Some(ref enc) = self.encoding {
             return enc.decode_bytes(bytes);

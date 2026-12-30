@@ -1,5 +1,5 @@
 //! PDF character encodings and PostScript glyph-name lookup derived from ISO 32000-1:2008
-//! Annex D (Tables D.1–D.2), ISO/IEC 8859-1, and ISO/IEC 8859-15.
+//! Annex D (Tables D.1–D.2 and D.4), ISO/IEC 8859-1, and ISO/IEC 8859-15.
 //!
 //! PHP equivalents: `Smalot\PdfParser\Encoding`, `Smalot\PdfParser\Encoding\PDFDocEncoding`.
 
@@ -7,7 +7,27 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 type Table = [Option<u32>; 256];
-type LazyTable = Arc<OnceLock<Box<Table>>>;
+#[derive(Debug)]
+struct GlyphTable {
+    codes: Table,
+    sequences: BTreeMap<usize, String>,
+}
+type LazyTable = Arc<OnceLock<Box<GlyphTable>>>;
+
+// Short composite glyph names such as f_f_i represent several letters.
+fn glyph_sequence(name: &str) -> Option<String> {
+    let base = name.split('.').next()?;
+    ((3..=7).contains(&base.len())
+        && base.len() % 2 == 1
+        && base.bytes().enumerate().all(|(i, b)| {
+            if i % 2 == 0 {
+                b.is_ascii_alphabetic()
+            } else {
+                b == b'_'
+            }
+        }))
+    .then(|| base.replace('_', ""))
+}
 pub(crate) type Differences = Arc<[Element]>;
 
 use crate::element::{Element, Header, MetadataValue};
@@ -451,12 +471,14 @@ pub struct Encoding {
     base_encoding: String,
     differences: Option<Differences>,
     base: Base,
+    encoded_space: bool,
     table: LazyTable,
 }
 
 impl PartialEq for Encoding {
     fn eq(&self, other: &Self) -> bool {
         self.base == other.base
+            && self.encoded_space == other.encoded_space
             && self.base_encoding == other.base_encoding
             && self.differences == other.differences
     }
@@ -506,14 +528,24 @@ impl Encoding {
         Ok(Self {
             base_encoding: if raw.is_empty() { "Ansi" } else { raw }.to_owned(),
             base,
+            encoded_space: false,
             differences,
             table,
         })
     }
 
-    fn mapping(&self) -> &Table {
+    pub(crate) fn indirect(mut self) -> Self {
+        self.encoded_space =
+            self.base_encoding != "Ansi" && self.differences.as_ref().is_some_and(|d| !d.is_empty());
+        self
+    }
+
+    fn mapping(&self) -> &GlyphTable {
         self.table.get_or_init(|| {
-            let mut table = Box::new(self.base.table());
+            let mut table = Box::new(GlyphTable {
+                codes: self.base.table(),
+                sequences: BTreeMap::new(),
+            });
             let mut code = 0usize;
             for item in self.differences.iter().flat_map(|d| d.iter()) {
                 match item {
@@ -525,11 +557,23 @@ impl Encoding {
                     }
                     Element::Name(glyph) => {
                         if code < 256 {
-                            table[code] = glyph_name_to_unicode(glyph);
+                            table.codes[code] = glyph_name_to_unicode(glyph);
+                            table.sequences.remove(&code);
+                            if let Some(text) = glyph_sequence(glyph) {
+                                table.sequences.insert(code, text);
+                            }
                         }
                         code = code.saturating_add(1);
                     }
                     _ => {}
+                }
+            }
+            // In indirect encoding dictionaries PHP resolves the space glyph to NBSP.
+            if self.encoded_space {
+                for cp in &mut table.codes {
+                    if *cp == Some(32) {
+                        *cp = Some(0xa0);
+                    }
                 }
             }
             table
@@ -547,18 +591,21 @@ impl Encoding {
     /// PHP equivalent: `Encoding::translateChar(int $dec)`.
     #[must_use]
     pub fn translate_char(&self, code: u8) -> Option<u32> {
-        self.mapping()[usize::from(code)]
+        self.mapping().codes[usize::from(code)]
     }
 
     /// Decodes a byte slice through this encoding dictionary to UTF-8.
     #[must_use]
     pub fn decode_bytes(&self, bytes: &[u8]) -> String {
         let mut out = String::with_capacity(bytes.len());
+        let table = self.mapping();
         for &b in bytes {
-            if let Some(cp) = self.mapping()[usize::from(b)]
+            if let Some(cp) = table.codes[usize::from(b)]
                 && let Some(ch) = char::from_u32(cp)
             {
                 out.push(ch);
+            } else if let Some(seq) = table.sequences.get(&usize::from(b)) {
+                out.push_str(seq);
             } else {
                 out.push(char::from(b));
             }
@@ -620,7 +667,7 @@ impl Base {
     }
 }
 
-/// Provenance: ISO 32000-1:2008 Annex D (Latin Character Set and Encodings, Table D.1–D.2),
+/// Provenance: ISO 32000-1:2008 Annex D (Tables D.1–D.2 and Symbol, Table D.4),
 /// sorted lexicographically for `binary_search_by_key`.
 const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("A", 0x0041),
@@ -630,17 +677,20 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Acircumflex", 0x00C2),
     ("Adieresis", 0x00C4),
     ("Agrave", 0x00C0),
+    ("Alpha", 0x0391),
     ("Amacron", 0x0100),
     ("Aogonek", 0x0104),
     ("Aring", 0x00C5),
     ("Atilde", 0x00C3),
     ("B", 0x0042),
+    ("Beta", 0x0392),
     ("C", 0x0043),
     ("Cacute", 0x0106),
     ("Ccaron", 0x010C),
     ("Ccedilla", 0x00C7),
     ("Ccircumflex", 0x0108),
     ("Cdotaccent", 0x010A),
+    ("Chi", 0x03A7),
     ("D", 0x0044),
     ("Dcaron", 0x010E),
     ("Dcroat", 0x0110),
@@ -656,10 +706,13 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Emacron", 0x0112),
     ("Eng", 0x014A),
     ("Eogonek", 0x0118),
+    ("Epsilon", 0x0395),
+    ("Eta", 0x0397),
     ("Eth", 0x00D0),
     ("Euro", 0x20AC),
     ("F", 0x0046),
     ("G", 0x0047),
+    ("Gamma", 0x0393),
     ("Gbreve", 0x011E),
     ("Gcaron", 0x01E6),
     ("Gcircumflex", 0x011C),
@@ -678,23 +731,28 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Igrave", 0x00CC),
     ("Imacron", 0x012A),
     ("Iogonek", 0x012E),
+    ("Iota", 0x0399),
     ("Itilde", 0x0128),
     ("J", 0x004A),
     ("Jcircumflex", 0x0134),
     ("K", 0x004B),
+    ("Kappa", 0x039A),
     ("Kcommaaccent", 0x0136),
     ("L", 0x004C),
     ("Lacute", 0x0139),
+    ("Lambda", 0x039B),
     ("Lcaron", 0x013D),
     ("Lcommaaccent", 0x013B),
     ("Ldot", 0x013F),
     ("Lslash", 0x0141),
     ("M", 0x004D),
+    ("Mu", 0x039C),
     ("N", 0x004E),
     ("Nacute", 0x0143),
     ("Ncaron", 0x0147),
     ("Ncommaaccent", 0x0145),
     ("Ntilde", 0x00D1),
+    ("Nu", 0x039D),
     ("O", 0x004F),
     ("OE", 0x0152),
     ("Oacute", 0x00D3),
@@ -705,24 +763,32 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Ohungarumlaut", 0x0150),
     ("Omacron", 0x014C),
     ("Omega", 0x03A9),
+    ("Omicron", 0x039F),
     ("Oslash", 0x00D8),
     ("Otilde", 0x00D5),
     ("P", 0x0050),
+    ("Phi", 0x03A6),
+    ("Pi", 0x03A0),
+    ("Psi", 0x03A8),
     ("Q", 0x0051),
     ("R", 0x0052),
     ("Racute", 0x0154),
     ("Rcaron", 0x0158),
     ("Rcommaaccent", 0x0156),
+    ("Rho", 0x03A1),
     ("S", 0x0053),
     ("Sacute", 0x015A),
     ("Scaron", 0x0160),
     ("Scedilla", 0x015E),
     ("Scircumflex", 0x015C),
     ("Scommaaccent", 0x0218),
+    ("Sigma", 0x03A3),
     ("T", 0x0054),
+    ("Tau", 0x03A4),
     ("Tbar", 0x0166),
     ("Tcaron", 0x0164),
     ("Tcommaaccent", 0x0162),
+    ("Theta", 0x0398),
     ("Thorn", 0x00DE),
     ("U", 0x0055),
     ("Uacute", 0x00DA),
@@ -733,6 +799,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Uhungarumlaut", 0x0170),
     ("Umacron", 0x016A),
     ("Uogonek", 0x0172),
+    ("Upsilon", 0x03A5),
     ("Uring", 0x016E),
     ("Utilde", 0x0168),
     ("V", 0x0056),
@@ -742,6 +809,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Wdieresis", 0x1E84),
     ("Wgrave", 0x1E80),
     ("X", 0x0058),
+    ("Xi", 0x039E),
     ("Y", 0x0059),
     ("Yacute", 0x00DD),
     ("Ycircumflex", 0x0176),
@@ -751,6 +819,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("Zacute", 0x0179),
     ("Zcaron", 0x017D),
     ("Zdotaccent", 0x017B),
+    ("Zeta", 0x0396),
     ("a", 0x0061),
     ("aacute", 0x00E1),
     ("abreve", 0x0103),
@@ -759,6 +828,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("adieresis", 0x00E4),
     ("ae", 0x00E6),
     ("agrave", 0x00E0),
+    ("alpha", 0x03B1),
     ("amacron", 0x0101),
     ("ampersand", 0x0026),
     ("aogonek", 0x0105),
@@ -773,6 +843,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("b", 0x0062),
     ("backslash", 0x005C),
     ("bar", 0x007C),
+    ("beta", 0x03B2),
     ("braceleft", 0x007B),
     ("braceright", 0x007D),
     ("bracketleft", 0x005B),
@@ -789,6 +860,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("cdotaccent", 0x010B),
     ("cedilla", 0x00B8),
     ("cent", 0x00A2),
+    ("chi", 0x03C7),
     ("circumflex", 0x02C6),
     ("colon", 0x003A),
     ("comma", 0x002C),
@@ -800,6 +872,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("dcaron", 0x010F),
     ("dcroat", 0x0111),
     ("degree", 0x00B0),
+    ("delta", 0x03B4),
     ("dieresis", 0x00A8),
     ("divide", 0x00F7),
     ("dollar", 0x0024),
@@ -819,7 +892,9 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("endash", 0x2013),
     ("eng", 0x014B),
     ("eogonek", 0x0119),
+    ("epsilon", 0x03B5),
     ("equal", 0x003D),
+    ("eta", 0x03B7),
     ("eth", 0x00F0),
     ("exclam", 0x0021),
     ("exclamdown", 0x00A1),
@@ -834,6 +909,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("four", 0x0034),
     ("fraction", 0x2044),
     ("g", 0x0067),
+    ("gamma", 0x03B3),
     ("gbreve", 0x011F),
     ("gcaron", 0x01E7),
     ("gcircumflex", 0x011D),
@@ -863,14 +939,17 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("infinity", 0x221E),
     ("integral", 0x222B),
     ("iogonek", 0x012F),
+    ("iota", 0x03B9),
     ("itilde", 0x0129),
     ("j", 0x006A),
     ("jcircumflex", 0x0135),
     ("k", 0x006B),
+    ("kappa", 0x03BA),
     ("kcommaaccent", 0x0137),
     ("kgreenlandic", 0x0138),
     ("l", 0x006C),
     ("lacute", 0x013A),
+    ("lambda", 0x03BB),
     ("lcaron", 0x013E),
     ("lcommaaccent", 0x013C),
     ("ldot", 0x0140),
@@ -892,6 +971,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("nine", 0x0039),
     ("notequal", 0x2260),
     ("ntilde", 0x00F1),
+    ("nu", 0x03BD),
     ("numbersign", 0x0023),
     ("o", 0x006F),
     ("oacute", 0x00F3),
@@ -903,6 +983,8 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("ograve", 0x00F2),
     ("ohungarumlaut", 0x0151),
     ("omacron", 0x014D),
+    ("omega", 0x03C9),
+    ("omicron", 0x03BF),
     ("one", 0x0031),
     ("onehalf", 0x00BD),
     ("onequarter", 0x00BC),
@@ -920,10 +1002,12 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("period", 0x002E),
     ("periodcentered", 0x00B7),
     ("perthousand", 0x2030),
+    ("phi", 0x03C6),
     ("pi", 0x03C0),
     ("plus", 0x002B),
     ("plusminus", 0x00B1),
     ("product", 0x220F),
+    ("psi", 0x03C8),
     ("q", 0x0071),
     ("question", 0x003F),
     ("questiondown", 0x00BF),
@@ -941,6 +1025,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("rcaron", 0x0159),
     ("rcommaaccent", 0x0157),
     ("registered", 0x00AE),
+    ("rho", 0x03C1),
     ("ring", 0x02DA),
     ("s", 0x0073),
     ("sacute", 0x015B),
@@ -952,15 +1037,19 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("semicolon", 0x003B),
     ("seven", 0x0037),
     ("sfthyphen", 0x00AD),
+    ("sigma", 0x03C3),
+    ("sigma1", 0x03C2),
     ("six", 0x0036),
     ("slash", 0x002F),
     ("space", 0x0020),
     ("sterling", 0x00A3),
     ("summation", 0x2211),
     ("t", 0x0074),
+    ("tau", 0x03C4),
     ("tbar", 0x0167),
     ("tcaron", 0x0165),
     ("tcommaaccent", 0x0163),
+    ("theta", 0x03B8),
     ("thorn", 0x00FE),
     ("three", 0x0033),
     ("threequarters", 0x00BE),
@@ -979,6 +1068,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("umacron", 0x016B),
     ("underscore", 0x005F),
     ("uogonek", 0x0173),
+    ("upsilon", 0x03C5),
     ("uring", 0x016F),
     ("utilde", 0x0169),
     ("v", 0x0076),
@@ -988,6 +1078,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("wdieresis", 0x1E85),
     ("wgrave", 0x1E81),
     ("x", 0x0078),
+    ("xi", 0x03BE),
     ("y", 0x0079),
     ("yacute", 0x00FD),
     ("ycircumflex", 0x0177),
@@ -999,6 +1090,7 @@ const ANNEX_D_GLYPHS: &[(&str, u32)] = &[
     ("zcaron", 0x017E),
     ("zdotaccent", 0x017C),
     ("zero", 0x0030),
+    ("zeta", 0x03B6),
 ];
 
 #[test]

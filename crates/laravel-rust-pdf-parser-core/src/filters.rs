@@ -181,7 +181,10 @@ fn read_bounded<R: Read>(
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Err(e) if !out.is_empty() && e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            result => result?,
+        };
         if n == 0 {
             break;
         }
@@ -258,7 +261,14 @@ fn counted_flate(
             2
         };
         input.reserve(data.len() - start)?;
-        match read_bounded(DeflateDecoder::new(&data[start..]), limit, attempted) {
+        let raw = &data[start..];
+        // A sync flush ends on a byte boundary. Complete it with a final empty block.
+        let tail: &[u8] = if raw.ends_with(&[0, 0, 255, 255]) {
+            &[1, 0, 0, 255, 255]
+        } else {
+            &[]
+        };
+        match read_bounded(DeflateDecoder::new(raw.chain(tail)), limit, attempted) {
             Ok(out) => return Ok(out),
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
                 return Err(PdfError::LimitExceeded {

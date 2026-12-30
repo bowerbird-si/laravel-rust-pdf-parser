@@ -181,6 +181,7 @@ upstream = "Cross-reference table, /Prev incremental chains, and trailer diction
 status = "covered"
 core = true
 tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::short_subsection",
     "conformance/cases/xref_objects.json#xref-incremental-text",
     "conformance/cases/xref_objects.json#xref-incremental-details",
     "conformance/cases/config_errors.json#parser-error-missing-startxref",
@@ -248,6 +249,7 @@ upstream = "FilterHelper::decodeFilter('FlateDecode', $data, $limit)"
 status = "covered"
 core = true
 tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::flate_sync_flush",
     "conformance/cases/filters.json#filter-flate-valid",
     "conformance/cases/filters.json#filter-flate-empty-error",
     "conformance/cases/filters.json#filter-flate-invalid-error",
@@ -457,9 +459,11 @@ tests = [
 [[ability]]
 id = "page.get_text"
 upstream = "Page::getText(?Page $page = null): string"
-status = "covered"
+status = "diverged"
+reason = "Page text preserves Unicode ligatures and supplementary characters, ignores PDF comments and may place whitespace differently from PHP."
 core = true
 tests = [
+    "crates/laravel-rust-pdf-parser-core/tests/security.rs::text_decoding_options",
     "conformance/cases/page_text.json#page-text-simple",
     "conformance/cases/page_text.json#page-text-contents-array",
     "conformance/cases/layout_tm.json#layout-text-positioning",

@@ -172,6 +172,10 @@ impl ToUnicodeCMap {
                             advance(&mut tokens, 3);
                             continue;
                         }
+                        if matches!(tokens.get(2), Some(CMapToken::Hex([]))) {
+                            advance(&mut tokens, 3);
+                            continue;
+                        }
                         let span_u64 = u64::from(end) - u64::from(start) + 1;
                         if span_u64 > config.max_bfrange_span() as u64 {
                             return Err(PdfError::LimitExceeded {

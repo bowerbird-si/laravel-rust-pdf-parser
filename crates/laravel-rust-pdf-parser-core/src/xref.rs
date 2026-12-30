@@ -21,6 +21,7 @@ pub(crate) struct RawParsedObject {
 }
 
 struct ParsedIndirect<'a> {
+    id: ObjectId,
     scan_end: usize,
     header: Header,
     raw_element: Option<Element>,
@@ -165,12 +166,21 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         let mut start = offset;
         skip_ws_and_comments(&data[..end], &mut start);
         if let Some(ParsedIndirect {
+            id: candidate,
             header,
             raw_element,
             raw_stream,
             ..
         }) = parse_indirect_object_at(&data[..end], start, config.max_nesting_depth(), &mut count)
         {
+            // Prefer the actual header when two entries share a physical offset.
+            let id = if candidate != id
+                && matches!(xref_entries.get(&candidate),Some(XrefEntry::Uncompressed{offset:other}) if *other==offset)
+            {
+                candidate
+            } else {
+                id
+            };
             let idx = staged.len();
             staged.push(StagedObject {
                 offset: start,
@@ -245,8 +255,17 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
                     None => params(),
                 };
 
-                let (decoded, remaining) =
-                    apply_filter_chain(trimmed_slice, &filters, &decode_parms, config, &mut streams)?;
+                let (decoded, remaining) = apply_filter_chain(
+                    trimmed_slice,
+                    if is_image && large_image(&item.header, config.decode_memory_limit()) {
+                        &[]
+                    } else {
+                        &filters
+                    },
+                    &decode_parms,
+                    config,
+                    &mut streams,
+                )?;
                 (
                     Some(decoded),
                     (remaining < filters.len()).then_some((filters, remaining)),
@@ -462,7 +481,7 @@ fn parse_xref_chain(
             outer_trailer = Some(extract_trailer_fields(&section_trailer));
         }
 
-        next_offset = prev;
+        next_offset = prev.filter(|&o| o != 0);
     }
 
     let trailer = outer_trailer.ok_or(PdfError::MissingTrailer)?;
@@ -518,6 +537,18 @@ fn parse_classic_xref_section(
 
         for i in 0..count {
             skip_ws_and_comments(data, &mut pos);
+            if data[pos..].starts_with(b"trailer") {
+                break;
+            }
+            if let Some(row) = data.get(pos..pos + 18)
+                && row[10] == b' '
+                && row[16] == b' '
+                && matches!(row[17], b'n' | b'f')
+                && !row[..10].iter().all(u8::is_ascii_digit)
+            {
+                pos += 18;
+                continue;
+            }
             let (entry_offset, p_off) = scan_usize_token(data, pos)
                 .ok_or_else(|| PdfError::InvalidXref("Invalid xref entry offset".to_owned()))?;
             let mut p_gen_start = p_off;
@@ -526,6 +557,11 @@ fn parse_classic_xref_section(
                 .ok_or_else(|| PdfError::InvalidXref("Invalid xref entry generation".to_owned()))?;
             let mut p_flag = p_gen;
             skip_ws_and_comments(data, &mut p_flag);
+            if data[p_gen..p_flag].iter().any(|b| matches!(b, b'\r' | b'\n'))
+                && data.get(p_flag).is_some_and(u8::is_ascii_digit)
+            {
+                break;
+            }
             let &flag = data
                 .get(p_flag)
                 .ok_or_else(|| PdfError::InvalidXref("Truncated xref entry".to_owned()))?;
@@ -767,7 +803,7 @@ fn parse_indirect_object_at<'a>(
     max_nesting_depth: usize,
     count: &mut lexer::ValueCounter,
 ) -> Option<ParsedIndirect<'a>> {
-    let (_, _, mut pos) = parse_obj_header_prefix(data, offset)?;
+    let (num, generation, mut pos) = parse_obj_header_prefix(data, offset)?;
     skip_ws_and_comments(data, &mut pos);
 
     let (header, raw_element, next_pos) = if data.get(pos..pos + 2) == Some(b"<<") {
@@ -815,6 +851,7 @@ fn parse_indirect_object_at<'a>(
     };
 
     Some(ParsedIndirect {
+        id: ObjectId::new(num, generation),
         scan_end,
         header,
         raw_element,
@@ -948,6 +985,23 @@ fn header_to_decode_params(dict: &Header) -> DecodeParams {
         p.early_change = u8::try_from(v).unwrap_or(1);
     }
     p
+}
+
+fn large_image(header: &Header, limit: usize) -> bool {
+    let channels = match header.get("ColorSpace").as_name() {
+        Some("DeviceRGB") => 3,
+        Some("DeviceCMYK") => 4,
+        _ => 1,
+    };
+    let bits = header.get("BitsPerComponent").as_usize().unwrap_or_default();
+    let width = header.get("Width").as_usize().unwrap_or_default();
+    let height = header.get("Height").as_usize().unwrap_or_default();
+    limit > 0
+        && width
+            .saturating_mul(height)
+            .saturating_mul(channels)
+            .saturating_mul(bits)
+            > limit.saturating_mul(8)
 }
 
 fn apply_filter_chain(

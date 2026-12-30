@@ -154,7 +154,7 @@ fn parse_xmp_xml(
             pos = next_pos;
 
             total_nodes += 1 + attrs.len();
-            *nodes += 1 + attrs.len();
+            *nodes += 1;
             if *nodes > config.max_total_xmp_nodes() {
                 return Err(PdfError::LimitExceeded {
                     kind: LimitKind::TotalXmpNodes,
@@ -189,9 +189,11 @@ fn parse_xmp_xml(
                         || lk.starts_with("xmlns:")
                         || lk.starts_with("xml:")
                         || lk.starts_with("rdf:")
+                        || lk.starts_with("x:")
                     {
                         continue;
                     }
+                    crate::budget::charge(nodes, 1, config.max_total_xmp_nodes(), LimitKind::TotalXmpNodes)?;
                     let trimmed = v.trim();
                     if !trimmed.is_empty() {
                         attr_map.insert(lk, MetadataValue::String(trimmed.to_owned()));

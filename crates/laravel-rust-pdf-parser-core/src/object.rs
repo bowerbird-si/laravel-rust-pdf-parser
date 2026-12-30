@@ -39,7 +39,7 @@ impl ObjectKind {
             "Page" => Self::Page,
             "Encoding" => Self::Encoding,
             "Font" => Self::Font(FontSubtype::from_name(subtype)),
-            "XObject" => match subtype {
+            "" | "XObject" => match subtype {
                 "Form" => Self::FormXObject,
                 "Image" => Self::ImageXObject,
                 _ => Self::Generic,

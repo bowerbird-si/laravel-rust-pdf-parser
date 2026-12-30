@@ -84,6 +84,12 @@ fn parse_document(path: &str) -> Result<(), laravel_rust_pdf_parser::PdfError> {
 - **PNG predictors in XRef streams (`xref.stream.png_predictor`):** Implements PNG Sub (11), Up (12), Average (13), and Paeth (14) strictly per RFC 2083 §6 / ISO 32000-1 §7.4.4.4 using reconstructed left/up/up-left bytes.
 - **Typed `TextMatrixEntry` and `MetadataValue`:** `Page::get_data_tm()` returns strongly typed `[f64; 6]` matrices instead of PHP's mixed string/number arrays.
 - **Typed errors (`PdfError`):** All failures return a `#[non_exhaustive]` `PdfError` enum rather than untyped PHP `\Exception` strings.
+- **Page text (`page.get_text`)**
+   The parser preserves mapped ligatures and characters outside the basic multilingual plane where PHP can return control bytes or `??`. It ignores PDF comments and stray operators inside text arrays. Inferred spaces, tabs and line breaks can differ, particularly in forms and rotated text. A text block keeps relative moves across `Tm` commands until the next `BT`. An indirect encoding dictionary with a base encoding and differences can map the space glyph to a no-break space.
+
+## Stream recovery
+
+A Flate stream ending at a sync flush can yield readable text without a final block. When the declared dimensions of a filtered image exceed the stream budget, check the remaining filters before using the encoded bytes.
 
 ## Incremental updates
 
