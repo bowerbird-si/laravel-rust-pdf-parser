@@ -385,7 +385,7 @@ fn decode_xml_entities(input: &str) -> String {
     while let Some(amp_idx) = rest.find('&') {
         out.push_str(&rest[..amp_idx]);
         let after_amp = &rest[amp_idx + 1..];
-        if let Some(semi_idx) = after_amp.find(';') {
+        if let Some(semi_idx) = after_amp.as_bytes().iter().take(32).position(|&b| b == b';') {
             let entity = &after_amp[..semi_idx];
             match entity {
                 "amp" => out.push('&'),

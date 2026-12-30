@@ -2,18 +2,18 @@
 //!
 //! PHP equivalent: `Smalot\PdfParser\Config` and `Parser::__construct($cfg, $config)`.
 
-/// Default single-stream decode memory cap (64 MiB).
-pub const DEFAULT_DECODE_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
-/// Default cumulative per-document decoded memory cap (256 MiB).
-pub const DEFAULT_MAX_TOTAL_DECODED_BYTES: usize = 256 * 1024 * 1024;
-/// Default raw PDF input size cap (256 MiB).
-pub const DEFAULT_MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+/// Default single-stream decode memory cap (32 MiB).
+pub const DEFAULT_DECODE_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
+/// Default cumulative per-document decoded memory cap (128 MiB).
+pub const DEFAULT_MAX_TOTAL_DECODED_BYTES: usize = 128 * 1024 * 1024;
+/// Default raw PDF input size cap (128 MiB).
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
 /// Default container nesting depth cap (matches PHP `Config::DEFAULT_MAX_NESTING_DEPTH`).
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 5000;
 /// Default maximum cross-reference entries per document.
 pub const DEFAULT_MAX_XREF_ENTRIES: usize = 1_000_000;
 /// Default maximum indirect objects per document (including compressed object streams).
-pub const DEFAULT_MAX_OBJECTS: usize = 500_000;
+pub const DEFAULT_MAX_OBJECTS: usize = 100_000;
 /// Default maximum `/Prev` cross-reference section chain hops.
 pub const DEFAULT_MAX_XREF_SECTIONS: usize = 1024;
 /// Default maximum indirect reference resolution hops.
@@ -91,6 +91,31 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Validates the configured document limits.
+    pub fn validate(&self) -> Result<(), crate::PdfError> {
+        for (name, value) in [
+            ("decode_memory_limit", self.decode_memory_limit),
+            ("max_total_decoded_bytes", self.max_total_decoded_bytes),
+            ("max_input_bytes", self.max_input_bytes),
+            ("max_nesting_depth", self.max_nesting_depth),
+            ("max_xref_entries", self.max_xref_entries),
+            ("max_objects", self.max_objects),
+            ("max_xref_sections", self.max_xref_sections),
+            ("max_indirection_depth", self.max_indirection_depth),
+            ("max_page_tree_depth", self.max_page_tree_depth),
+            ("max_pages", self.max_pages),
+            ("max_bfrange_span", self.max_bfrange_span),
+            ("max_cmap_entries", self.max_cmap_entries),
+            ("max_xmp_bytes", self.max_xmp_bytes),
+            ("max_xmp_depth", self.max_xmp_depth),
+            ("max_xmp_nodes", self.max_xmp_nodes),
+        ] {
+            if value == 0 {
+                return Err(crate::PdfError::InvalidLimit(name));
+            }
+        }
+        Ok(())
+    }
     /// Creates a new configuration with safe default limits.
     ///
     /// PHP equivalent: `new Config()`.
@@ -209,9 +234,9 @@ impl Config {
         self
     }
 
-    /// Maximum decompressed byte length allowed for a single stream (`0` disables the cap).
+    /// Maximum decompressed byte length allowed for a single stream.
     ///
-    /// PHP equivalent: `Config::getDecodeMemoryLimit()`. Defaults to 64 MiB here (PHP defaults to `0`).
+    /// PHP equivalent: `Config::getDecodeMemoryLimit()`. Defaults to 32 MiB here (PHP defaults to `0`).
     #[must_use]
     pub fn decode_memory_limit(&self) -> usize {
         self.decode_memory_limit
@@ -226,9 +251,9 @@ impl Config {
         self
     }
 
-    /// Maximum cumulative decoded bytes across all streams in one document (`0` disables the cap).
+    /// Maximum cumulative decoded bytes across all streams in one document.
     ///
-    /// Defaults to 256 MiB.
+    /// Defaults to 128 MiB.
     #[must_use]
     pub fn max_total_decoded_bytes(&self) -> usize {
         self.max_total_decoded_bytes
@@ -241,9 +266,9 @@ impl Config {
         self
     }
 
-    /// Maximum raw input PDF byte length (`0` disables the cap).
+    /// Maximum raw input PDF byte length.
     ///
-    /// Defaults to 256 MiB.
+    /// Defaults to 128 MiB.
     #[must_use]
     pub fn max_input_bytes(&self) -> usize {
         self.max_input_bytes

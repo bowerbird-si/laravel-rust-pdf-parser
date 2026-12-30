@@ -8,6 +8,14 @@ use std::fmt;
 pub enum LimitKind {
     /// Raw input byte slice exceeded [`crate::Config::max_input_bytes`].
     InputBytes,
+    /// Number of filter stages.
+    Filters,
+    /// Total structural and content tokens.
+    Values,
+    /// Extracted text bytes.
+    TextBytes,
+    /// Number of form uses.
+    Forms,
     /// Single stream decoded size exceeded [`crate::Config::decode_memory_limit`].
     DecodeMemory,
     /// Cumulative decoded bytes across the document exceeded [`crate::Config::max_total_decoded_bytes`].
@@ -43,6 +51,10 @@ pub enum LimitKind {
 impl fmt::Display for LimitKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
+            Self::Values => "max_values",
+            Self::Forms => "max_forms",
+            Self::TextBytes => "max_text_bytes",
+            Self::Filters => "max_filters",
             Self::InputBytes => "max_input_bytes",
             Self::DecodeMemory => "decode_memory_limit",
             Self::TotalDecodedBytes => "max_total_decoded_bytes",
@@ -74,6 +86,8 @@ pub enum PdfError {
     ///
     /// PHP equivalent: `EmptyPdfException`.
     EmptyPdf,
+    /// Parser limits must be positive.
+    InvalidLimit(&'static str),
     /// Input did not contain a `%PDF-` file header.
     ///
     /// PHP equivalent: `MissingPdfHeaderException`.
@@ -122,6 +136,7 @@ pub enum PdfError {
 impl fmt::Display for PdfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidLimit(name) => write!(f, "{name} must be positive"),
             Self::EmptyPdf => f.write_str("Empty PDF data given."),
             Self::MissingPdfHeader => f.write_str("Invalid PDF data: Missing `%PDF-` header."),
             Self::InvalidXref(msg) => f.write_str(msg),

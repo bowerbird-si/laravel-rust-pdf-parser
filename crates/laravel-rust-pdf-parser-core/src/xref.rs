@@ -28,14 +28,16 @@ struct ParsedIndirect<'a> {
 /// Result of parsing a PDF's cross-reference structure and indirect objects.
 #[derive(Clone, Debug)]
 pub(crate) struct ParsedPdf {
+    pub work: crate::budget::WorkBudget,
     pub trailer: Header,
     pub objects: Vec<RawParsedObject>,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum XrefEntry {
+    Free,
     Uncompressed { offset: usize },
-    Compressed { obj_stm: u32, _index: usize },
+    Compressed { obj_stm: u32, index: usize },
 }
 
 /// Parses raw PDF bytes into a trailer dictionary and ordered indirect objects.
@@ -84,12 +86,13 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 
     // Collect uncompressed object entries in deterministic offset/ID order.
     let mut uncompressed: Vec<(ObjectId, usize)> = Vec::new();
-    let mut compressed_ids: HashMap<ObjectId, u32> = HashMap::new();
+    let mut compressed_ids: HashMap<ObjectId, (u32, usize)> = HashMap::new();
     for (&id, &entry) in &xref_entries {
         match entry {
+            XrefEntry::Free => {}
             XrefEntry::Uncompressed { offset } => uncompressed.push((id, offset)),
-            XrefEntry::Compressed { obj_stm, .. } => {
-                compressed_ids.insert(id, obj_stm);
+            XrefEntry::Compressed { obj_stm, index } => {
+                compressed_ids.insert(id, (obj_stm, index));
             }
         }
     }
@@ -116,6 +119,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     let mut offsets: Vec<_> = uncompressed.iter().map(|&(_, pos)| pos).collect();
     offsets.sort_unstable();
     offsets.dedup();
+    let mut work = crate::budget::WorkBudget::default();
     let mut parsed_offsets = HashSet::new();
     for (id, offset) in uncompressed {
         if !parsed_offsets.insert(offset) {
@@ -129,6 +133,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         if offset >= data.len() {
             continue;
         }
+        work.scan(&data[offset..end], true)?;
         if let Some(ParsedIndirect {
             header,
             raw_element,
@@ -148,18 +153,18 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 
     // Helper to resolve an indirect Element reference (e.g. /Length or /Filter) safely.
     let resolve_staged_element = |el: &Element| -> Option<Element> {
-        let mut current = el.clone();
+        let mut current = el;
         let mut visited = HashSet::new();
         for _ in 0..config.max_indirection_depth() {
             let Element::XRef(ref_id) = current else {
-                return Some(current);
+                return Some(current.clone());
             };
             if !visited.insert(ref_id) {
                 return None;
             }
-            let &idx = staged_index.get(&ref_id)?;
+            let &idx = staged_index.get(ref_id)?;
             if let Some(ref raw_el) = staged[idx].raw_element {
-                current = raw_el.clone();
+                current = raw_el;
             } else {
                 return Some(Element::Dict(staged[idx].header.clone()));
             }
@@ -172,6 +177,9 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
     let mut object_order: Vec<ObjectId> = Vec::with_capacity(staged.len());
     let mut obj_stms: Vec<(ObjectId, Header, Vec<u8>)> = Vec::new();
 
+    let mut lengths = HashMap::new();
+    let mut filter_cache = HashMap::new();
+    let mut parm_cache = HashMap::new();
     for item in &staged {
         let is_image = item.header.get("Type").as_name() == Some("XObject")
             && item.header.get("Subtype").as_name() == Some("Image");
@@ -180,11 +188,24 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
             if is_image && !config.retain_image_content() {
                 (None, Vec::new())
             } else {
-                let length_hint =
-                    resolve_staged_element(item.header.get("Length")).and_then(|e| e.as_usize());
+                let length = item.header.get("Length");
+                let length_hint = match length.as_xref() {
+                    Some(id) => *lengths
+                        .entry(id)
+                        .or_insert_with(|| resolve_staged_element(length).and_then(|e| e.as_usize())),
+                    None => length.as_usize(),
+                };
                 let trimmed_slice = slice_stream_by_length(raw_slice, length_hint);
-                let filters = extract_filter_names(&item.header, &resolve_staged_element);
-                let decode_parms = extract_decode_parms(&item.header, &resolve_staged_element);
+                let names = || extract_filter_names(&item.header, &resolve_staged_element);
+                let filters = match item.header.get("Filter").as_xref() {
+                    Some(id) => filter_cache.entry(id).or_insert_with(names).clone(),
+                    None => names(),
+                };
+                let params = || extract_decode_parms(&item.header, &resolve_staged_element);
+                let decode_parms = match item.header.get("DecodeParms").as_xref() {
+                    Some(id) => parm_cache.entry(id).or_insert_with(params).clone(),
+                    None => params(),
+                };
 
                 let (decoded, remaining) = apply_filter_chain(
                     trimmed_slice,
@@ -201,6 +222,7 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
 
         if item.header.get("Type").as_name() == Some("ObjStm") {
             if let Some(bytes) = content {
+                work.scan(&bytes, false)?;
                 obj_stms.push((item.id, item.header.clone(), bytes));
             }
             // Discard the ObjStm container itself from the document object map (SPEC §3.1.5).
@@ -245,16 +267,21 @@ pub(crate) fn parse_pdf(input: &[u8], config: &Config) -> Result<ParsedPdf, PdfE
         }
     }
 
-    Ok(ParsedPdf { trailer, objects })
+    Ok(ParsedPdf {
+        work,
+        trailer,
+        objects,
+    })
 }
 
 fn find_last_startxref(data: &[u8]) -> Result<usize, PdfError> {
+    let data = &data[data.len().saturating_sub(65536)..];
     let needle = b"startxref";
     let mut search_end = data.len();
 
     while let Some(pos) = rfind_subslice(&data[..search_end], needle) {
         let mut idx = pos + needle.len();
-        skip_ws_and_comments(data, &mut idx);
+        skip_ws_and_comments(&data[..search_end], &mut idx);
         let num_start = idx;
         while idx < data.len() && data[idx].is_ascii_digit() {
             idx += 1;
@@ -310,6 +337,7 @@ fn parse_xref_chain(
     let mut entries: HashMap<ObjectId, XrefEntry> = HashMap::new();
     let mut outer_trailer: Option<Header> = None;
     let mut visited_offsets: HashSet<usize> = HashSet::new();
+    let mut seen = HashSet::new();
     let mut next_offset = Some(initial_offset);
     let mut sections = 0usize;
     let mut total_entries = 0usize;
@@ -335,16 +363,17 @@ fn parse_xref_chain(
         let mut pos = offset;
         skip_ws_and_comments(data, &mut pos);
 
+        let mut section = HashMap::new();
         let section_trailer = if data.get(pos..pos + 4) == Some(b"xref") {
             pos += 4;
-            parse_classic_xref_section(data, pos, config, &mut total_entries, &mut entries)?
+            parse_classic_xref_section(data, pos, config, &mut total_entries, &mut section)?
         } else if parse_obj_header_prefix(data, pos).is_some() {
             parse_xref_stream_section(
                 data,
                 pos,
                 config,
                 &mut total_entries,
-                &mut entries,
+                &mut section,
                 total_decoded_bytes,
             )?
         } else {
@@ -362,17 +391,24 @@ fn parse_xref_chain(
             let mut stm_pos = xref_stm_off;
             skip_ws_and_comments(data, &mut stm_pos);
             if parse_obj_header_prefix(data, stm_pos).is_some() {
+                let mut supplement = HashMap::new();
                 let _ = parse_xref_stream_section(
                     data,
                     stm_pos,
                     config,
                     &mut total_entries,
-                    &mut entries,
+                    &mut supplement,
                     total_decoded_bytes,
                 )?;
+                section.extend(supplement);
             }
         }
 
+        for (id, entry) in section {
+            if seen.insert(id.num) {
+                entries.insert(id, entry);
+            }
+        }
         if outer_trailer.is_none() {
             outer_trailer = Some(extract_trailer_fields(&section_trailer));
         }
@@ -444,6 +480,11 @@ fn parse_classic_xref_section(
                 .ok_or_else(|| PdfError::InvalidXref("Truncated xref entry".to_owned()))?;
             pos = p_flag + 1;
 
+            if flag == b'f'
+                && let Ok(num) = u32::try_from(first_obj.saturating_add(i))
+            {
+                entries.insert(ObjectId::new(num, 0), XrefEntry::Free);
+            }
             if flag == b'n' && entry_offset > 0 {
                 let obj_num = u32::try_from(first_obj.saturating_add(i)).unwrap_or(u32::MAX);
                 let gen_num = u16::try_from(entry_gen).unwrap_or(0);
@@ -569,7 +610,7 @@ fn parse_xref_stream_section(
             let obj_num = u32::try_from(first.saturating_add(i)).unwrap_or(u32::MAX);
             match entry_type {
                 0 => {
-                    // Free entry.
+                    entries.insert(ObjectId::new(obj_num, 0), XrefEntry::Free);
                 }
                 1 => {
                     if f1 > 0
@@ -587,7 +628,7 @@ fn parse_xref_stream_section(
                             .entry(ObjectId::new(obj_num, 0))
                             .or_insert(XrefEntry::Compressed {
                                 obj_stm: stm,
-                                _index: idx,
+                                index: idx,
                             });
                     }
                 }
@@ -740,6 +781,7 @@ fn extract_filter_names(header: &Header, resolve: &dyn Fn(&Element) -> Option<El
         Element::Name(name) => vec![name.clone()],
         Element::Array(items) => items
             .iter()
+            .take(65)
             .filter_map(|item| resolve(item).and_then(|e| e.as_name().map(str::to_owned)))
             .collect(),
         _ => Vec::new(),
@@ -757,6 +799,7 @@ fn extract_decode_parms(
         Element::Dict(dict) => vec![Some(header_to_decode_params(dict))],
         Element::Array(items) => items
             .iter()
+            .take(65)
             .map(|item| resolve(item).and_then(|e| e.as_dict().map(header_to_decode_params)))
             .collect(),
         _ => Vec::new(),
@@ -790,6 +833,12 @@ fn apply_filter_chain(
     config: &Config,
     total_decoded_bytes: &mut usize,
 ) -> Result<(Vec<u8>, Vec<String>), PdfError> {
+    if filters.len() > 64 || parms.len() > 64 {
+        return Err(PdfError::LimitExceeded {
+            kind: LimitKind::Filters,
+            limit: 64,
+        });
+    }
     if filters.is_empty() {
         if config.max_total_decoded_bytes() > 0 {
             let next_total = total_decoded_bytes.saturating_add(raw.len());
@@ -819,10 +868,21 @@ fn apply_filter_chain(
         let (single_limit, capped_by_total) = effective_stream_limit(config, *total_decoded_bytes)?;
         let param = parms.get(idx).copied().flatten();
 
-        match FilterHelper::decode_filter_with_params(filter, &current, single_limit, param) {
+        let mut attempted = 0;
+        let result =
+            FilterHelper::counted_filter_with_params(filter, &current, single_limit, param, &mut attempted);
+        *total_decoded_bytes = total_decoded_bytes.saturating_add(attempted);
+        if *total_decoded_bytes > config.max_total_decoded_bytes() {
+            return Err(PdfError::LimitExceeded {
+                kind: LimitKind::TotalDecodedBytes,
+                limit: config.max_total_decoded_bytes(),
+            });
+        }
+        match result {
             Ok(decoded) => {
                 if config.max_total_decoded_bytes() > 0 {
-                    let next_total = total_decoded_bytes.saturating_add(decoded.len());
+                    let next_total =
+                        total_decoded_bytes.saturating_add(decoded.len().saturating_sub(attempted));
                     if next_total > config.max_total_decoded_bytes() {
                         return Err(PdfError::LimitExceeded {
                             kind: LimitKind::TotalDecodedBytes,
@@ -885,7 +945,7 @@ fn expand_obj_stm(
     stm_id: ObjectId,
     header: &Header,
     bytes: &[u8],
-    compressed_ids: &HashMap<ObjectId, u32>,
+    compressed_ids: &HashMap<ObjectId, (u32, usize)>,
     config: &Config,
     object_map: &mut HashMap<ObjectId, RawParsedObject>,
     object_order: &mut Vec<ObjectId>,
@@ -908,9 +968,9 @@ fn expand_obj_stm(
 
     let prefix = &bytes[..first];
     let mut pos = 0usize;
-    let mut entries: Vec<(u32, usize)> = Vec::with_capacity(n.min(4096));
+    let mut entries: Vec<(u32, usize, usize)> = Vec::with_capacity(n.min(4096));
 
-    for _ in 0..n {
+    for order in 0..n {
         skip_ws_and_comments(prefix, &mut pos);
         let Some((obj_num_usize, p1)) = scan_usize_token(prefix, pos) else {
             break;
@@ -922,14 +982,14 @@ fn expand_obj_stm(
         };
         pos = p3;
         if let Ok(obj_num) = u32::try_from(obj_num_usize) {
-            entries.push((obj_num, rel_offset));
+            entries.push((obj_num, rel_offset, order));
         }
     }
 
     // Sort by relative offset so slices are well-ordered.
-    entries.sort_by_key(|&(_, off)| off);
+    entries.sort_by_key(|&(_, off, _)| off);
 
-    for (idx, &(obj_num, rel_offset)) in entries.iter().enumerate() {
+    for (idx, &(obj_num, rel_offset, order)) in entries.iter().enumerate() {
         let Some(abs_start) = first.checked_add(rel_offset) else {
             continue;
         };
@@ -938,9 +998,9 @@ fn expand_obj_stm(
         }
         let abs_end = entries
             .get(idx + 1)
-            .and_then(|&(_, next_off)| first.checked_add(next_off))
+            .and_then(|&(_, next_off, _)| first.checked_add(next_off))
             .map_or(bytes.len(), |end| end.min(bytes.len()));
-        if abs_end < abs_start {
+        if abs_end <= abs_start {
             continue;
         }
 
@@ -950,9 +1010,7 @@ fn expand_obj_stm(
         if object_map.contains_key(&id) {
             continue;
         }
-        if let Some(&owner_stm) = compressed_ids.get(&id)
-            && owner_stm != stm_id.num
-        {
+        if compressed_ids.get(&id) != Some(&(stm_id.num, order)) {
             continue;
         }
 
@@ -1026,4 +1084,27 @@ fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+#[test]
+fn object_stream_order() {
+    let mut header = Header::new();
+    header.set("N", Element::Numeric(2.0));
+    header.set("First", Element::Numeric(8.0));
+    let mut objects = HashMap::new();
+    let mut order = Vec::new();
+    let owners = HashMap::from([(ObjectId::new(5, 0), (1, 0)), (ObjectId::new(6, 0), (1, 1))]);
+    assert!(
+        expand_obj_stm(
+            ObjectId::new(1, 0),
+            &header,
+            b"5 0 6 0 << /A 1 >>",
+            &owners,
+            &Config::new(),
+            &mut objects,
+            &mut order
+        )
+        .is_ok()
+    );
+    assert_eq!(order, vec![ObjectId::new(6, 0)]);
 }

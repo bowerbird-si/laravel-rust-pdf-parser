@@ -95,7 +95,7 @@ pub struct Font {
     subtype: FontSubtype,
     header: Arc<Header>,
     encoding_name: Option<String>,
-    encoding: Option<Encoding>,
+    encoding: Option<Arc<Encoding>>,
     cmap: Option<Arc<ToUnicodeCMap>>,
     custom_table: Option<HashMap<u32, String>>,
     has_descendant_fonts: bool,
@@ -138,7 +138,7 @@ impl Font {
         encoding: Option<Encoding>,
         cmap: Option<Arc<ToUnicodeCMap>>,
         has_descendant_fonts: bool,
-        widths: Vec<f64>,
+        widths: Arc<[f64]>,
     ) -> Self {
         let name = header
             .get("BaseFont")
@@ -160,13 +160,13 @@ impl Font {
             subtype,
             header: Arc::new(header),
             encoding_name,
-            encoding,
+            encoding: encoding.map(Arc::new),
             cmap,
             custom_table: None,
             has_descendant_fonts,
             first_char,
             last_char,
-            widths: widths.into(),
+            widths,
         }
     }
 

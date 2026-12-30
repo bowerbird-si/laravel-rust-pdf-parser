@@ -435,6 +435,7 @@ pub fn parse_element_at(
         Array(Vec<Element>),
         Dict {
             entries: Vec<(String, Element)>,
+            index: std::collections::HashMap<String, usize>,
             pending_key: Option<String>,
         },
     }
@@ -458,11 +459,16 @@ pub fn parse_element_at(
             };
             match frame {
                 Frame::Array(items) => items.push(val),
-                Frame::Dict { entries, pending_key } => {
+                Frame::Dict {
+                    entries,
+                    pending_key,
+                    index,
+                } => {
                     if let Some(key) = pending_key.take() {
-                        if let Some(existing) = entries.iter_mut().find(|(k, _)| k == &key) {
-                            existing.1 = val;
+                        if let Some(&slot) = index.get(&key) {
+                            entries[slot].1 = val;
                         } else {
+                            index.insert(key.clone(), entries.len());
                             entries.push((key, val));
                         }
                     } else if let Some(name) = val.take_name() {
@@ -525,6 +531,7 @@ pub fn parse_element_at(
                 pos += 2;
                 stack.push(Frame::Dict {
                     entries: Vec::new(),
+                    index: Default::default(),
                     pending_key: None,
                 });
             }
@@ -550,7 +557,13 @@ pub fn parse_element_at(
             }
             return None;
         }
+        if matches!(input[pos], b'(' | b'<') {
+            return None;
+        }
         pos += 1;
+        while pos < input.len() && !is_pdf_whitespace(input[pos]) && !is_pdf_delimiter(input[pos]) {
+            pos += 1;
+        }
     }
 
     fn finish_frame(frame: Frame) -> Element {
@@ -559,6 +572,7 @@ pub fn parse_element_at(
             Frame::Dict {
                 mut entries,
                 pending_key,
+                ..
             } => {
                 if let Some(key) = pending_key {
                     entries.push((key, Element::Null));

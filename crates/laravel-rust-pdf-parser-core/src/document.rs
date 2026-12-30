@@ -7,7 +7,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::cmap::ToUnicodeCMap;
 use std::sync::Arc;
-type PageFonts = Arc<[(String, ObjectId)]>;
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Resources {
+    pub pairs: Vec<(String, ObjectId)>,
+    pub lookup: HashMap<String, ObjectId>,
+}
+pub(crate) type PageFonts = Arc<Resources>;
 type PageList = Vec<(ObjectId, PageFonts)>;
 use crate::config::Config;
 use crate::element::{Element, Header, MetadataValue, ObjectId};
@@ -35,12 +40,15 @@ pub struct TypeIndex {
 /// PHP equivalent: `Smalot\PdfParser\Document`.
 #[derive(Clone, Debug)]
 pub struct Document {
+    pub(crate) work: Arc<std::sync::Mutex<crate::budget::WorkBudget>>,
+    pub(crate) page_count: Option<usize>,
     config: Config,
     trailer: Header,
     objects: Vec<PdfObject>,
     object_index: HashMap<ObjectId, usize>,
     dictionary: BTreeMap<String, TypeIndex>,
     fonts: HashMap<ObjectId, Font>,
+    resources: HashMap<(ObjectId, bool), PageFonts>,
     font_order: Vec<ObjectId>,
     encodings: HashMap<ObjectId, Encoding>,
     xmp_metadata: BTreeMap<String, MetadataValue>,
@@ -66,11 +74,14 @@ impl Document {
     pub fn with_config(config: Config) -> Self {
         Self {
             config,
+            work: Default::default(),
+            page_count: None,
             trailer: Header::new(),
             objects: Vec::new(),
             object_index: HashMap::new(),
             dictionary: BTreeMap::new(),
             fonts: HashMap::new(),
+            resources: HashMap::new(),
             font_order: Vec::new(),
             encodings: HashMap::new(),
             xmp_metadata: BTreeMap::new(),
@@ -87,6 +98,7 @@ impl Document {
     ///
     /// PHP equivalent: `Document::setTrailer(Header $trailer)`.
     pub fn set_trailer(&mut self, trailer: Header) {
+        self.page_count = None;
         self.trailer = trailer;
     }
 
@@ -96,6 +108,7 @@ impl Document {
     /// PHP equivalent: `Document::setObjects(array $objects)`.
     pub fn set_objects(&mut self, objects: Vec<PdfObject>) {
         self.object_index.clear();
+        self.page_count = None;
         self.objects = objects;
         for (idx, obj) in self.objects.iter().enumerate() {
             self.object_index.insert(obj.id(), idx);
@@ -122,6 +135,62 @@ impl Document {
         self.dictionary.clear();
         self.encodings.clear();
         self.fonts.clear();
+        let mut resources = HashMap::new();
+        let mut sets = HashMap::new();
+        let mut inline = Vec::new();
+        let mut next = u32::MAX;
+        for obj in &self.objects {
+            let h = obj.header();
+            let res = match h.get("Resources") {
+                Element::Dict(d) => d,
+                el => {
+                    let Some(o) = self.resolve_object(el) else {
+                        continue;
+                    };
+                    o.header()
+                }
+            };
+            for (key, font) in [("Font", true), ("XObject", false)] {
+                let sub = match res.get(key) {
+                    Element::Dict(d) => d,
+                    el => {
+                        let Some(o) = self.resolve_object(el) else {
+                            continue;
+                        };
+                        o.header()
+                    }
+                };
+                let set = sets.entry(std::ptr::from_ref(sub)).or_insert_with(|| {
+                    let mut set = Resources::default();
+                    for (name, v) in sub.elements() {
+                        let id = match v {
+                            Element::Dict(h) if font => {
+                                // Inline fonts have no indirect IDs. Keep their handles out of the object index.
+                                while self.object_index.contains_key(&ObjectId::new(next, u16::MAX)) {
+                                    next = next.saturating_sub(1);
+                                }
+                                let handle = ObjectId::new(next, u16::MAX);
+                                next = next.saturating_sub(1);
+                                inline.push((handle, h.clone()));
+                                Some(handle)
+                            }
+                            _ => v.as_xref(),
+                        };
+                        if let Some(id) = id {
+                            set.pairs.push((name.clone(), id));
+                            let alias = crate::page::clean_numeric_key(name);
+                            if !alias.is_empty() {
+                                set.lookup.insert(alias, id);
+                            }
+                        }
+                    }
+                    set.lookup.extend(set.pairs.iter().cloned());
+                    Arc::new(set)
+                });
+                resources.insert((obj.id(), font), Arc::clone(set));
+            }
+        }
+        self.resources = resources;
         self.font_order.clear();
 
         // 1. Build type/subtype index and collect Metadata/Encoding/Font object IDs.
@@ -173,9 +242,25 @@ impl Document {
 
         // 4. Initialize Font objects (ToUnicode CMap, Encoding, Widths, DescendantFonts).
         let mut maps = HashMap::new();
+        let mut widths_cache = HashMap::new();
+        let mut left = self.config.max_cmap_entries();
+        let mut targets = 0;
         for id in font_ids {
-            let font = self.build_font(id, &mut maps)?;
+            let Some(obj) = self.get_object_by_id(id) else {
+                continue;
+            };
+            let font = self.build_font(
+                obj.header(),
+                &mut maps,
+                &mut widths_cache,
+                &mut left,
+                &mut targets,
+            )?;
             self.font_order.push(id);
+            self.fonts.insert(id, font);
+        }
+        for (id, h) in inline {
+            let font = self.build_font(&h, &mut maps, &mut widths_cache, &mut left, &mut targets)?;
             self.fonts.insert(id, font);
         }
 
@@ -184,14 +269,12 @@ impl Document {
 
     fn build_font(
         &self,
-        id: ObjectId,
+        header: &Header,
         maps: &mut HashMap<ObjectId, Arc<ToUnicodeCMap>>,
+        widths_cache: &mut HashMap<ObjectId, Arc<[f64]>>,
+        left: &mut usize,
+        targets: &mut usize,
     ) -> Result<Font, PdfError> {
-        let Some(obj) = self.get_object_by_id(id) else {
-            return Ok(Font::empty());
-        };
-        let header = obj.header();
-
         // Resolve /Encoding (direct Name, direct Dict, or indirect Encoding/Dict object).
         let (encoding_name, encoding_obj) = self.resolve_font_encoding(header.get("Encoding"));
 
@@ -203,7 +286,18 @@ impl Document {
             if let Some(cached) = maps.get(&to_unicode_obj.id()) {
                 Some(Arc::clone(cached))
             } else {
-                let map = Arc::new(ToUnicodeCMap::parse(bytes, &self.config)?);
+                let (map, count) = ToUnicodeCMap::parse_counted(bytes, &self.config)?;
+                crate::budget::charge(
+                    targets,
+                    map.table.values().map(String::len).sum(),
+                    16 * 1024 * 1024,
+                    crate::LimitKind::TextBytes,
+                )?;
+                let map = Arc::new(map);
+                *left = left.checked_sub(count).ok_or(PdfError::LimitExceeded {
+                    kind: crate::LimitKind::CmapEntries,
+                    limit: self.config.max_cmap_entries(),
+                })?;
                 maps.insert(to_unicode_obj.id(), Arc::clone(&map));
                 Some(map)
             }
@@ -212,7 +306,20 @@ impl Document {
         };
 
         // Resolve /Widths (direct array or indirect object wrapping an array).
-        let widths = self.resolve_font_widths(header.get("Widths"));
+        let el = header.get("Widths");
+        let widths = if let Some(v) = el.as_xref().and_then(|id| widths_cache.get(&id)) {
+            Arc::clone(v)
+        } else {
+            let widths: Arc<[f64]> = self.resolve_font_widths(el).into();
+            *left = left.checked_sub(widths.len()).ok_or(PdfError::LimitExceeded {
+                kind: crate::LimitKind::CmapEntries,
+                limit: self.config.max_cmap_entries(),
+            })?;
+            if let Some(id) = el.as_xref() {
+                widths_cache.insert(id, widths.clone());
+            }
+            widths
+        };
 
         // Detect /DescendantFonts presence (with cycle guard).
         let has_descendant_fonts = self.has_descendant_fonts(header.get("DescendantFonts"));
@@ -426,12 +533,20 @@ impl Document {
         let mut collected: PageList = Vec::new();
         let mut visited_nodes = HashSet::new();
 
-        // Priority 1: first `/Type /Catalog` -> `/Pages` deep traversal.
-        if let Some(catalog) = self.get_objects_by_type("Catalog", None).first() {
+        // A trailer reference is authoritative, even if its target was removed.
+        if self.trailer.get("Root").as_xref().is_some()
+            && self.resolve_object(self.trailer.get("Root")).is_none()
+        {
+            return Err(PdfError::MissingCatalog);
+        }
+        if let Some(catalog) = self
+            .resolve_object(self.trailer.get("Root"))
+            .or_else(|| self.get_objects_by_type("Catalog", None).into_iter().next())
+        {
             if let Some(pages_id) = catalog.header().get("Pages").as_xref() {
-                self.collect_pages(pages_id, true, &mut visited_nodes, &mut collected);
+                self.collect_pages(pages_id, true, &mut visited_nodes, &mut collected)?;
             }
-            if !collected.is_empty() {
+            if !collected.is_empty() || catalog.header().get("Pages").as_xref().is_some() {
                 return self.checked_pages(collected);
             }
         }
@@ -440,7 +555,7 @@ impl Document {
         let pages_objs = self.get_objects_by_type("Pages", None);
         if !pages_objs.is_empty() {
             for p_obj in pages_objs {
-                self.collect_pages(p_obj.id(), true, &mut visited_nodes, &mut collected);
+                self.collect_pages(p_obj.id(), true, &mut visited_nodes, &mut collected)?;
             }
             return self.checked_pages(collected);
         }
@@ -465,16 +580,20 @@ impl Document {
     /// descendant pages (`deep = true`).
     ///
     /// PHP equivalent: `Pages::getPages(bool $deep = false)`.
-    #[must_use]
-    pub fn get_pages_from_node(&self, pages_id: ObjectId, deep: bool) -> Vec<Page<'_>> {
+    pub fn get_pages_from_node(&self, pages_id: ObjectId, deep: bool) -> Result<Vec<Page<'_>>, PdfError> {
         let mut collected = Vec::new();
         let mut visited_nodes = HashSet::new();
-        self.collect_pages(pages_id, deep, &mut visited_nodes, &mut collected);
-        collected.truncate(self.config.max_pages());
-        self.wrap_pages(collected)
+        self.collect_pages(pages_id, deep, &mut visited_nodes, &mut collected)?;
+        self.checked_pages(collected)
     }
 
-    fn collect_pages(&self, root: ObjectId, deep: bool, visited: &mut HashSet<ObjectId>, out: &mut PageList) {
+    fn collect_pages(
+        &self,
+        root: ObjectId,
+        deep: bool,
+        visited: &mut HashSet<ObjectId>,
+        out: &mut PageList,
+    ) -> Result<(), PdfError> {
         let mut pending = vec![(root, 0usize, PageFonts::default())];
         while let Some((id, depth, inherited)) = pending.pop() {
             if out.len() > self.config.max_pages() {
@@ -487,11 +606,17 @@ impl Document {
                 out.push((id, inherited));
                 continue;
             }
-            if (!deep && depth != 0) || depth > self.config.max_page_tree_depth() || !visited.insert(id) {
+            if depth > self.config.max_page_tree_depth() {
+                return Err(PdfError::LimitExceeded {
+                    kind: crate::LimitKind::PageTreeDepth,
+                    limit: self.config.max_page_tree_depth(),
+                });
+            }
+            if (!deep && depth != 0) || !visited.insert(id) {
                 continue;
             }
-            let own = self.extract_resource_fonts(obj.header());
-            let fonts = if own.is_empty() { inherited } else { own.into() };
+            let own = self.resources(obj.id(), true);
+            let fonts = if own.pairs.is_empty() { inherited } else { own };
             for child in self
                 .resolve_kids_array(obj.header().get("Kids"))
                 .into_iter()
@@ -500,6 +625,7 @@ impl Document {
                 pending.push((child, depth + 1, Arc::clone(&fonts)));
             }
         }
+        Ok(())
     }
 
     fn resolve_kids_array(&self, el: &Element) -> Vec<ObjectId> {
@@ -526,42 +652,9 @@ impl Document {
         out
     }
 
-    pub(crate) fn extract_resource_fonts(&self, header: &Header) -> Vec<(String, ObjectId)> {
-        self.extract_resource_subdict(header, "Font")
+    pub(crate) fn resources(&self, id: ObjectId, font: bool) -> PageFonts {
+        self.resources.get(&(id, font)).cloned().unwrap_or_default()
     }
-
-    pub(crate) fn extract_resource_xobjects(&self, header: &Header) -> Vec<(String, ObjectId)> {
-        self.extract_resource_subdict(header, "XObject")
-    }
-
-    fn extract_resource_subdict(&self, header: &Header, subkey: &str) -> Vec<(String, ObjectId)> {
-        let resources_header: Option<&Header> = match header.get("Resources") {
-            Element::Dict(d) => Some(d),
-            el @ Element::XRef(_) => self.resolve_object(el).map(PdfObject::header),
-            _ => None,
-        };
-        let Some(res) = resources_header else {
-            return Vec::new();
-        };
-
-        let sub_header: Option<&Header> = match res.get(subkey) {
-            Element::Dict(d) => Some(d),
-            el @ Element::XRef(_) => self.resolve_object(el).map(PdfObject::header),
-            _ => None,
-        };
-        let Some(sub) = sub_header else {
-            return Vec::new();
-        };
-
-        let mut out = Vec::new();
-        for (name, val) in sub.elements() {
-            if let Some(id) = val.as_xref() {
-                out.push((name.clone(), id));
-            }
-        }
-        out
-    }
-
     fn checked_pages(&self, items: PageList) -> Result<Vec<Page<'_>>, PdfError> {
         if items.len() > self.config.max_pages() {
             return Err(PdfError::LimitExceeded {
@@ -572,9 +665,13 @@ impl Document {
         let pages = self.wrap_pages(items);
         let limit = self.config.max_total_decoded_bytes();
         if limit != 0 {
+            let mut work = self
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut remaining = limit;
             for page in &pages {
-                page.charge_contents(&mut remaining)?;
+                page.charge_contents(&mut remaining, &mut work)?;
             }
         }
         Ok(pages)
@@ -605,6 +702,16 @@ impl Document {
         let mut texts = Vec::with_capacity(take_count);
         for page in pages.into_iter().take(take_count) {
             let raw = page.get_text();
+            let mut work = self
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::budget::charge(
+                &mut work.text,
+                raw.len().saturating_add(usize::from(!texts.is_empty()) * 2),
+                16 * 1024 * 1024,
+                crate::LimitKind::TextBytes,
+            )?;
             let trimmed = trim_php_ascii_ws(&raw);
             if !trimmed.is_empty() {
                 texts.push(trimmed.to_owned());
@@ -631,10 +738,11 @@ impl Document {
             }
         }
 
-        let page_count = self
-            .get_pages()
-            .map(|p| i64::try_from(p.len()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
+        let page_count = i64::try_from(
+            self.page_count
+                .unwrap_or_else(|| self.get_pages().map_or(0, |p| p.len())),
+        )
+        .unwrap_or(i64::MAX);
         details.insert("Pages".to_owned(), MetadataValue::Integer(page_count));
 
         for (k, v) in &self.xmp_metadata {

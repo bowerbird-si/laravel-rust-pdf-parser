@@ -23,6 +23,9 @@ impl ToUnicodeCMap {
     /// Parses a `ToUnicode` CMap stream while enforcing `config.max_bfrange_span()` and
     /// `config.max_cmap_entries()`.
     pub fn parse(input: &[u8], config: &Config) -> Result<Self, PdfError> {
+        Self::parse_counted(input, config).map(|(map, _)| map)
+    }
+    pub(crate) fn parse_counted(input: &[u8], config: &Config) -> Result<(Self, usize), PdfError> {
         let mut cmap = Self {
             from_bytes: 1,
             to_bytes: 1,
@@ -173,7 +176,7 @@ impl ToUnicodeCMap {
             }
         }
 
-        Ok(cmap)
+        Ok((cmap, mappings))
     }
 }
 

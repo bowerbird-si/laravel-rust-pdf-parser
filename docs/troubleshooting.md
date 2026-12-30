@@ -10,7 +10,7 @@ Common failure modes, their exact `PdfError` variants, why they happen, and how 
 
 ## `PdfError::LimitExceeded` during parsing
 
-**Cause:** A stream or structural feature exceeded one of the default security caps (for example `LimitKind::DecodeMemory` at 64 MiB per stream, `LimitKind::TotalDecodedBytes` at 256 MiB per document, or `LimitKind::InputBytes` at 256 MiB).
+**Cause:** A stream or structural feature exceeded one of the default security caps (for example `LimitKind::DecodeMemory` at 32 MiB per stream, `LimitKind::TotalDecodedBytes` at 128 MiB per document, or `LimitKind::InputBytes` at 128 MiB).
 
 **Fix:** Match `PdfError::LimitExceeded { kind, limit }` to identify which cap fired. For large trusted local files, raise the specific limit on `Config` (for example `.with_decode_memory_limit(128 * 1024 * 1024)`). Keep tight caps on untrusted uploads.
 

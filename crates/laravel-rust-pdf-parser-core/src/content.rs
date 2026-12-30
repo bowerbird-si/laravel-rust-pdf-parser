@@ -274,6 +274,16 @@ pub(crate) fn extract_text_fragments(
 ) -> Vec<String> {
     let raw = extract_raw_commands(stream);
     let commands = filter_text_commands(&raw);
+    extract_commands(&commands, config, resolver, positional, visited_xobjects, None)
+}
+fn extract_commands(
+    commands: &[ContentCommand],
+    config: &Config,
+    resolver: &dyn ContentResolver,
+    positional: bool,
+    visited_xobjects: &mut HashSet<ObjectId>,
+    mut positions: Option<&mut std::collections::HashMap<usize, String>>,
+) -> Vec<String> {
     let all_fonts = resolver.all_fonts();
 
     let mut cm = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -300,10 +310,12 @@ pub(crate) fn extract_text_fragments(
         },
     }
 
+    let mut actual = Vec::<usize>::new();
+    let mut reversed = 0usize;
     let mut mc_stack: Vec<McFrame> = Vec::new();
     let mut output: Vec<String> = Vec::new();
 
-    for cmd in &commands {
+    for (ci, cmd) in commands.iter().enumerate() {
         match cmd.operator.as_str() {
             "q" => cm_stack.push(cm),
             "Q" => {
@@ -363,6 +375,7 @@ pub(crate) fn extract_text_fragments(
                 if let Some(actual_raw) = extract_actual_text_from_bdc(&cmd.operands) {
                     let decoded = decode_actual_text(&actual_raw, &current_font);
                     if !decoded.is_empty() {
+                        actual.push(mc_stack.len());
                         mc_stack.push(McFrame::ActualText {
                             text: decoded,
                             first_pos: None,
@@ -383,6 +396,7 @@ pub(crate) fn extract_text_fragments(
                 }) == Some("ReversedChars");
                 if is_reversed {
                     let saved = std::mem::take(&mut output);
+                    reversed += 1;
                     mc_stack.push(McFrame::ReversedChars { saved_out: saved });
                 } else {
                     mc_stack.push(McFrame::Other);
@@ -398,10 +412,9 @@ pub(crate) fn extract_text_fragments(
                             factor_x,
                             factor_y,
                         } => {
+                            actual.pop();
                             let (cx, cy) = first_pos.unwrap_or((cm[4] + tm[4] + td_x, cm[5] + tm[5] + td_y));
-                            let in_rev = mc_stack
-                                .iter()
-                                .any(|f| matches!(f, McFrame::ReversedChars { .. }));
+                            let in_rev = reversed > 0;
                             emit_fragment(
                                 &mut output,
                                 &text,
@@ -415,6 +428,7 @@ pub(crate) fn extract_text_fragments(
                             );
                         }
                         McFrame::ReversedChars { mut saved_out } => {
+                            reversed -= 1;
                             for frag in output.drain(..) {
                                 // Preserve leading positional whitespace, reverse the text body.
                                 let trimmed_start = frag.trim_start_matches(['\n', '\t', ' ']);
@@ -452,13 +466,13 @@ pub(crate) fn extract_text_fragments(
                     first_pos,
                     factor_x: fx,
                     factor_y: fy,
-                    ..
-                }) = mc_stack
-                    .iter_mut()
-                    .rev()
-                    .find(|f| matches!(f, McFrame::ActualText { .. }))
+                    text,
+                }) = actual.last().and_then(|i| mc_stack.get_mut(*i))
                 {
                     if first_pos.is_none() {
+                        if let Some(ref mut map) = positions {
+                            map.insert(ci, text.clone());
+                        }
                         *first_pos = Some((current_x, current_y));
                         *fx = factor_x;
                         *fy = factor_y;
@@ -471,7 +485,7 @@ pub(crate) fn extract_text_fragments(
 
                 // Alternate-font retry on NUL / ASCII control chars (SPEC §3.7).
                 if contains_disallowed_control_chars(&decoded) {
-                    for alt_font in &all_fonts {
+                    for alt_font in all_fonts.iter().take(16) {
                         let candidate = alt_font.decode_text(&text_ops, factor_x, config.font_space_limit());
                         if !contains_disallowed_control_chars(&candidate) {
                             decoded = candidate;
@@ -482,9 +496,10 @@ pub(crate) fn extract_text_fragments(
 
                 // Strip embedded CR/LF from decoded fragment (SPEC §3.6.4).
                 let cleaned = decoded.replace(['\r', '\n'], "");
-                let in_rev = mc_stack
-                    .iter()
-                    .any(|f| matches!(f, McFrame::ReversedChars { .. }));
+                if let Some(ref mut map) = positions {
+                    map.insert(ci, cleaned.clone());
+                }
+                let in_rev = reversed > 0;
 
                 emit_fragment(
                     &mut output,
@@ -516,7 +531,15 @@ pub(crate) fn extract_data_tm(
     let raw = extract_raw_commands(stream);
     let commands = filter_text_commands(&raw);
     let mut visited = HashSet::new();
-    let text_array = extract_text_fragments(stream, config, resolver, false, &mut visited);
+    let mut positions = std::collections::HashMap::new();
+    extract_commands(
+        &commands,
+        config,
+        resolver,
+        false,
+        &mut visited,
+        Some(&mut positions),
+    );
 
     let mut concat_tm = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut cm_stack: Vec<[f64; 6]> = Vec::new();
@@ -524,10 +547,10 @@ pub(crate) fn extract_data_tm(
     let mut tl = 0.0f64;
     let mut font_id = "-1".to_owned();
     let mut font_size = 1.0f64;
-    let mut text_idx = 0usize;
+
     let mut entries = Vec::new();
 
-    for cmd in &commands {
+    for (ci, cmd) in commands.iter().enumerate() {
         match cmd.operator.as_str() {
             "q" => cm_stack.push(concat_tm),
             "Q" => {
@@ -577,8 +600,7 @@ pub(crate) fn extract_data_tm(
                 }
             }
             "Tj" | "TJ" => {
-                let text = text_array.get(text_idx).cloned().unwrap_or_default();
-                text_idx += 1;
+                let text = positions.remove(&ci).unwrap_or_default();
                 let (fi, fs) = if config.data_tm_font_info() {
                     (Some(font_id.clone()), Some(font_size))
                 } else {
@@ -593,8 +615,7 @@ pub(crate) fn extract_data_tm(
             }
             "'" | "\"" => {
                 tm[5] -= tl;
-                let text = text_array.get(text_idx).cloned().unwrap_or_default();
-                text_idx += 1;
+                let text = positions.remove(&ci).unwrap_or_default();
                 entries.push(TextMatrixEntry {
                     matrix: tm,
                     text,
@@ -1013,13 +1034,14 @@ fn skip_dict_literal(stream: &[u8], start: usize) -> usize {
 /// `BI`. Returns `Some(pos_after_ei)` if a valid inline image with width & height keys is found.
 fn try_skip_inline_image(stream: &[u8], after_bi: usize) -> Option<usize> {
     let mut pos = after_bi;
+    let header_end = stream.len().min(after_bi.saturating_add(4096));
     let mut has_width = false;
     let mut has_height = false;
     let mut id_end = None;
 
-    while pos < stream.len() {
-        skip_content_ws_and_comments(stream, &mut pos);
-        if pos >= stream.len() {
+    while pos < header_end {
+        skip_content_ws_and_comments(&stream[..header_end], &mut pos);
+        if pos >= header_end {
             return None;
         }
         if stream[pos] == b'/' {

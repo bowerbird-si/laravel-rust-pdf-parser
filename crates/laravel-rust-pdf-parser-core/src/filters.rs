@@ -103,16 +103,25 @@ impl FilterHelper {
         decode_memory_limit: usize,
         params: Option<DecodeParams>,
     ) -> Result<Vec<u8>, PdfError> {
+        Self::counted_filter_with_params(filter, data, decode_memory_limit, params, &mut 0)
+    }
+    pub(crate) fn counted_filter_with_params(
+        filter: &str,
+        data: &[u8],
+        decode_memory_limit: usize,
+        params: Option<DecodeParams>,
+        attempted: &mut usize,
+    ) -> Result<Vec<u8>, PdfError> {
         let normalized = normalize_filter_name(filter);
         let decoded = match normalized {
-            "ASCIIHexDecode" => decode_ascii_hex(data, decode_memory_limit)?,
-            "ASCII85Decode" => decode_ascii85(data, decode_memory_limit)?,
+            "ASCIIHexDecode" => counted_ascii_hex(data, decode_memory_limit, attempted)?,
+            "ASCII85Decode" => counted_ascii85(data, decode_memory_limit, attempted)?,
             "LZWDecode" => {
                 let early = params.map_or(1, |p| p.early_change);
-                decode_lzw(data, decode_memory_limit, early)?
+                counted_lzw(data, decode_memory_limit, early, attempted)?
             }
-            "FlateDecode" => decode_flate(data, decode_memory_limit)?,
-            "RunLengthDecode" => decode_run_length(data, decode_memory_limit)?,
+            "FlateDecode" => counted_flate(data, decode_memory_limit, attempted)?,
+            "RunLengthDecode" => counted_run_length(data, decode_memory_limit, attempted)?,
             name if UNIMPLEMENTED_FILTERS.contains(&name) => {
                 return Err(PdfError::UnsupportedFilter(name.to_owned()));
             }
@@ -131,7 +140,9 @@ impl FilterHelper {
             && p.predictor > 1
             && matches!(normalized, "FlateDecode" | "LZWDecode")
         {
-            return decode_predictor(&decoded, p, decode_memory_limit);
+            let output = decode_predictor(&decoded, p, decode_memory_limit)?;
+            *attempted = attempted.saturating_add(output.len());
+            return Ok(output);
         }
 
         Ok(decoded)
@@ -154,7 +165,11 @@ fn normalize_filter_name(name: &str) -> &str {
 }
 
 /// Reads from a streaming decoder into a buffer while enforcing `limit` (`0` = unlimited).
-fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, std::io::Error> {
+fn read_bounded<R: Read>(
+    mut reader: R,
+    limit: usize,
+    attempted: &mut usize,
+) -> Result<Vec<u8>, std::io::Error> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -162,7 +177,8 @@ fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, std::io
         if n == 0 {
             break;
         }
-        let next_len = out.len().saturating_add(n);
+        *attempted = attempted.saturating_add(n);
+        let next_len = *attempted;
         if limit > 0 && next_len > limit {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::FileTooLarge,
@@ -178,6 +194,9 @@ fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, std::io
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterFlateDecode`.
 pub fn decode_flate(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
+    counted_flate(data, limit, &mut 0)
+}
+pub(crate) fn counted_flate(data: &[u8], limit: usize, attempted: &mut usize) -> Result<Vec<u8>, PdfError> {
     // Strip leading/trailing whitespace only if standard decode fails on raw slice.
     if data.is_empty() {
         return Err(PdfError::FilterDecode {
@@ -187,7 +206,7 @@ pub fn decode_flate(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
     }
 
     // Attempt 1: standard zlib stream (RFC 1950).
-    match read_bounded(ZlibDecoder::new(data), limit) {
+    match read_bounded(ZlibDecoder::new(data), limit, attempted) {
         Ok(out) => return Ok(out),
         Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
             return Err(PdfError::LimitExceeded {
@@ -206,7 +225,7 @@ pub fn decode_flate(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
         } else {
             2
         };
-        match read_bounded(DeflateDecoder::new(&data[start..]), limit) {
+        match read_bounded(DeflateDecoder::new(&data[start..]), limit, attempted) {
             Ok(out) => return Ok(out),
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
                 return Err(PdfError::LimitExceeded {
@@ -219,7 +238,7 @@ pub fn decode_flate(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
     }
 
     // Attempt 3: raw DEFLATE directly from byte 0 (RFC 1951).
-    match read_bounded(DeflateDecoder::new(data), limit) {
+    match read_bounded(DeflateDecoder::new(data), limit, attempted) {
         Ok(out) => Ok(out),
         Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => Err(PdfError::LimitExceeded {
             kind: LimitKind::DecodeMemory,
@@ -248,6 +267,13 @@ fn has_valid_zlib_header(data: &[u8]) -> bool {
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterASCIIHexDecode`.
 pub fn decode_ascii_hex(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
+    counted_ascii_hex(data, limit, &mut 0)
+}
+pub(crate) fn counted_ascii_hex(
+    data: &[u8],
+    limit: usize,
+    attempted: &mut usize,
+) -> Result<Vec<u8>, PdfError> {
     let mut out = Vec::new();
     let mut high_nibble: Option<u8> = None;
     let mut saw_eod = false;
@@ -274,6 +300,7 @@ pub fn decode_ascii_hex(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> 
                     });
                 }
                 out.push((hi << 4) | nibble);
+                *attempted = out.len();
                 high_nibble = None;
             }
         }
@@ -288,6 +315,7 @@ pub fn decode_ascii_hex(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> 
                 });
             }
             out.push(hi << 4);
+            *attempted = out.len();
         } else {
             return Err(PdfError::FilterDecode {
                 filter: "ASCIIHexDecode".to_owned(),
@@ -306,6 +334,9 @@ pub fn decode_ascii_hex(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> 
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterASCII85Decode`.
 pub fn decode_ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
+    counted_ascii85(data, limit, &mut 0)
+}
+pub(crate) fn counted_ascii85(data: &[u8], limit: usize, attempted: &mut usize) -> Result<Vec<u8>, PdfError> {
     let mut slice = data;
     // Skip leading ASCII whitespace before checking optional `<~`.
     while let Some((&first, rest)) = slice.split_first() {
@@ -357,6 +388,7 @@ pub fn decode_ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
                 });
             }
             out.extend_from_slice(&[0, 0, 0, 0]);
+            *attempted = out.len();
             continue;
         }
 
@@ -388,6 +420,7 @@ pub fn decode_ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
             #[allow(clippy::cast_possible_truncation)]
             let bytes = (val as u32).to_be_bytes();
             out.extend_from_slice(&bytes);
+            *attempted = out.len();
             count = 0;
         }
     }
@@ -420,6 +453,7 @@ pub fn decode_ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
         #[allow(clippy::cast_possible_truncation)]
         let bytes = (val as u32).to_be_bytes();
         out.extend_from_slice(&bytes[..emit]);
+        *attempted = out.len();
     }
 
     Ok(out)
@@ -429,6 +463,13 @@ pub fn decode_ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterRunLengthDecode`.
 pub fn decode_run_length(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError> {
+    counted_run_length(data, limit, &mut 0)
+}
+pub(crate) fn counted_run_length(
+    data: &[u8],
+    limit: usize,
+    attempted: &mut usize,
+) -> Result<Vec<u8>, PdfError> {
     let mut out = Vec::new();
     let mut i = 0usize;
 
@@ -451,6 +492,7 @@ pub fn decode_run_length(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError>
                 });
             }
             out.extend_from_slice(&data[i..i + actual]);
+            *attempted = out.len();
             i += actual;
         } else {
             let Some(&repeat_byte) = data.get(i) else {
@@ -465,6 +507,7 @@ pub fn decode_run_length(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError>
                 });
             }
             out.resize(out.len() + repeat_count, repeat_byte);
+            *attempted = out.len();
         }
     }
 
@@ -475,6 +518,14 @@ pub fn decode_run_length(data: &[u8], limit: usize) -> Result<Vec<u8>, PdfError>
 ///
 /// PHP equivalent: `FilterHelper::decodeFilterLZWDecode`.
 pub fn decode_lzw(data: &[u8], limit: usize, early_change: u8) -> Result<Vec<u8>, PdfError> {
+    counted_lzw(data, limit, early_change, &mut 0)
+}
+pub(crate) fn counted_lzw(
+    data: &[u8],
+    limit: usize,
+    early_change: u8,
+    attempted: &mut usize,
+) -> Result<Vec<u8>, PdfError> {
     const CLEAR_CODE: u16 = 256;
     const EOD_CODE: u16 = 257;
     const FIRST_DYNAMIC: usize = 258;
@@ -536,7 +587,8 @@ pub fn decode_lzw(data: &[u8], limit: usize, early_change: u8) -> Result<Vec<u8>
             break;
         }
         if code == CLEAR_CODE {
-            reset_table(&mut table, &mut code_width);
+            table.truncate(258);
+            code_width = 9;
             prev_entry = None;
             continue;
         }
@@ -581,6 +633,7 @@ pub fn decode_lzw(data: &[u8], limit: usize, early_change: u8) -> Result<Vec<u8>
             });
         }
         out.extend_from_slice(&entry);
+        *attempted = out.len();
 
         if let Some(ref prev) = prev_entry
             && table.len() < MAX_TABLE
@@ -776,4 +829,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+#[test]
+fn reader_allowance() {
+    let mut used = 0;
+    assert!(read_bounded(&b"abc"[..], 5, &mut used).is_ok());
+    assert!(read_bounded(&b"def"[..], 5, &mut used).is_err());
 }

@@ -811,10 +811,10 @@ fn conformance_filters_group() {
 #[test]
 fn conformance_config_errors_group() {
     // Deliberate security divergence per ADR 0002 §1:
-    // - config-all-defaults: decode_memory_limit defaults to 64 MiB (67_108_864) here instead of PHP's 0.
+    // - config-all-defaults: decode_memory_limit defaults to 32 MiB (33_554_432) here instead of PHP's 0.
     assert_group_passes("config_errors", &["config-all-defaults"]);
 
-    // Verify all 9 config defaults explicitly (8 match PHP identically, 1 is bounded 64 MiB).
+    // Verify all 9 config defaults explicitly (8 match PHP identically, 1 is bounded 32 MiB).
     let c = Config::new();
     assert_eq!(c.font_space_limit(), -50);
     assert_eq!(c.horizontal_offset(), " ");

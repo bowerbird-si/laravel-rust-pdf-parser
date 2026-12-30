@@ -537,3 +537,225 @@ fn page_collection_options() {
         .parse_file(path)
         .unwrap();
 }
+
+#[test]
+fn date_literal() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "(D:123é5)".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new()).parse_content(&pdf);
+    result.unwrap();
+}
+
+#[test]
+fn page_dictionary() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<< /1 5 0 R /2 5 0 R >>".into()),
+            (5, "<<  /Length 12 >>\nstream\nBT (A) Tj ET\nendstream".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new().with_max_total_decoded_bytes(15)).parse_content(&pdf);
+    assert!(matches!(result, Err(PdfError::LimitExceeded { .. })));
+}
+
+#[test]
+fn trailer_root() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<<  /Length 14 >>\nstream\nBT (One) Tj ET\nendstream".into()),
+            (5, "<< /Type /Catalog /Pages 6 0 R >>".into()),
+            (6, "<< /Type /Pages /Kids [7 0 R] /Count 1 >>".into()),
+            (7, "<< /Type /Page /Contents 8 0 R >>".into()),
+            (8, "<<  /Length 14 >>\nstream\nBT (Two) Tj ET\nendstream".into()),
+        ],
+        &[("Root", "5 0 R")],
+    );
+    let result = Parser::with_config(Config::new()).parse_content(&pdf);
+    assert_eq!(result.unwrap().get_text(None).unwrap(), "Two");
+}
+
+#[test]
+fn form_position() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Resources << /XObject << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
+            ),
+            (
+                4,
+                "<<  /Length 28 >>\nstream\n/F Do BT 1 2 Td (Main) Tj ET\nendstream".into(),
+            ),
+            (
+                5,
+                "<< /Type /XObject /Subtype /Form /Length 15 >>\nstream\nBT (Form) Tj ET\nendstream".into(),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new()).parse_content(&pdf);
+    assert_eq!(
+        result.unwrap().get_pages().unwrap()[0].get_data_tm()[0].text,
+        "Main"
+    );
+}
+
+#[test]
+fn page_tree_depth() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [4 0 R] >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<< /Type /Pages /Kids [5 0 R] >>".into()),
+            (5, "<< /Type /Pages /Kids [3 0 R] >>".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new().with_max_page_tree_depth(1)).parse_content(&pdf);
+    assert!(matches!(result, Err(PdfError::LimitExceeded { .. })));
+}
+
+#[test]
+fn configured_page_count() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<<  /Length 0 >>\nstream\n\nendstream".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new().with_max_pages(0)).parse_content(&pdf);
+    assert!(result.is_err());
+}
+
+#[test]
+fn filter_list() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (
+                4,
+                format!(
+                    "<< /Filter [{}] /Length 3 >>\nstream\nabc\nendstream",
+                    "/Unknown ".repeat(65)
+                ),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new()).parse_content(&pdf);
+    assert!(matches!(result, Err(PdfError::LimitExceeded { .. })));
+}
+
+#[test]
+fn mapping_count() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<<  /Length 0 >>\nstream\n\nendstream".into()),
+            (5, "<< /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >>".into()),
+            (
+                6,
+                "<<  /Length 35 >>\nstream\n1 beginbfchar\n<01> <0041>\nendbfchar\nendstream".into(),
+            ),
+            (7, "<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>".into()),
+            (
+                8,
+                "<<  /Length 35 >>\nstream\n1 beginbfchar\n<01> <0041>\nendbfchar\nendstream".into(),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let result = Parser::with_config(Config::new().with_max_cmap_entries(1)).parse_content(&pdf);
+    assert!(matches!(result, Err(PdfError::LimitExceeded { .. })));
+}
+
+#[test]
+fn current_revision() {
+    let mut pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /Page /Contents 4 0 R >>".into()),
+            (4, "<< /Length 16 >>\nstream\nBT (Draft) Tj ET\nendstream".into()),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let prev = pdf.windows(5).position(|s| s == b"xref\n").unwrap();
+    pdf.extend_from_slice(format!("xref\n4 1\n0000000000 00001 f \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\nstartxref\n{}\n%%EOF\n",pdf.len()).as_bytes());
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "");
+}
+#[test]
+fn resource_names() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Resources << /XObject << /1 5 0 R /F1 6 0 R >> >> /Contents 4 0 R >>".into(),
+            ),
+            (4, "<< /Length 5 >>\nstream\n/1 Do\nendstream".into()),
+            (
+                5,
+                "<< /Type /XObject /Subtype /Form /Length 14 >>\nstream\nBT (One) Tj ET\nendstream".into(),
+            ),
+            (
+                6,
+                "<< /Type /XObject /Subtype /Form /Length 16 >>\nstream\nBT (Other) Tj ET\nendstream".into(),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let doc = Parser::new().parse_content(&pdf).unwrap();
+    assert_eq!(doc.get_text(None).unwrap(), "One");
+}
+
+#[test]
+fn shared_inline_font() {
+    let pdf = build_classic_pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into()),
+            (3, "<< /Type /Page /Resources 4 0 R >>".into()),
+            (
+                4,
+                "<< /Font << /F1 << /Type /Font /Subtype /Type1 /Widths [10] >> >> >>".into(),
+            ),
+        ],
+        &[("Root", "1 0 R")],
+    );
+    let doc = Parser::with_config(Config::new().with_max_cmap_entries(1))
+        .parse_content(&pdf)
+        .unwrap();
+    let pages = doc.get_pages().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert!(std::ptr::eq(
+        pages[0].get_font("F1").unwrap(),
+        pages[1].get_font("F1").unwrap()
+    ));
+}

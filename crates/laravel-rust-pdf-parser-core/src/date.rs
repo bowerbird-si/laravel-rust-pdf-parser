@@ -45,6 +45,9 @@ impl PdfDate {
     /// Returns `None` if the input does not match a valid PDF date format.
     #[must_use]
     pub fn parse(input: &str) -> Option<Self> {
+        if !input.is_ascii() {
+            return None;
+        }
         let trimmed = input.trim();
         let body = trimmed.strip_prefix("D:")?;
         if body.is_empty() {

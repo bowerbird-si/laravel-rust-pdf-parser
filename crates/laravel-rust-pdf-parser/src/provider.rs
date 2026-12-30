@@ -30,11 +30,11 @@ pub struct PdfParserConfig {
     pub horizontal_offset: String,
     /// Whether `/Type /XObject /Subtype /Image` stream bytes are retained (`true`).
     pub retain_image_content: bool,
-    /// Per-stream decoded memory cap in bytes (default 64 MiB; `0` disables the cap).
+    /// Per-stream decoded memory cap in bytes (default 32 MiB).
     pub decode_memory_limit: usize,
-    /// Per-document cumulative decoded memory cap in bytes (default 256 MiB; `0` disables).
+    /// Per-document cumulative decoded memory cap in bytes (default 128 MiB).
     pub max_total_decoded_bytes: usize,
-    /// Maximum raw PDF input size in bytes (default 256 MiB; `0` disables).
+    /// Maximum raw PDF input size in bytes (default 128 MiB).
     pub max_input_bytes: usize,
     /// Maximum number of pages collected in a document.
     pub max_pages: usize,

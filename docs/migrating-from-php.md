@@ -77,10 +77,14 @@ fn parse_document(path: &str) -> Result<(), laravel_rust_pdf_parser::PdfError> {
 
 ## Deliberate differences from PHP
 
-- **Bounded default `decode_memory_limit` (`config.decode_memory_limit`):** PHP defaults to `0` (unlimited). Rust defaults to 64 MiB per stream (plus a 256 MiB cumulative per-document cap `max_total_decoded_bytes`) to stop decompression bombs by default. Pass `.with_decode_memory_limit(0)` explicitly if you need unlimited single-stream decoding on trusted local files.
+- **Bounded default `decode_memory_limit` (`config.decode_memory_limit`):** Parser configuration requires positive limits. The defaults allow 32 MiB per stream and 128 MiB of decoded data per document. PHP defaults to unlimited decoding.
 - **Odd-digit `ASCIIHexDecode` padding before `>` (`filter.ascii_hex`):** Follows ISO 32000-1 §7.4.2 by padding an odd trailing hex digit before `>` with a trailing `0` nibble (`414>` decodes to `[0x41, 0x40]`). PHP v2.15.0 left-pads the final nibble (`[0x41, 0x04]`).
 - **`ASCII85Decode` `z` zero-tuple shortcut (`filter.ascii85`):** Follows ISO 32000-1 §7.4.3 by expanding standalone `z` at group position 0 to four zero bytes (`\x00\x00\x00\x00`). PHP v2.15.0 rejects `z~>` with an invalid-code error.
 - **Escaped backslash `\\` in literal strings (`object.element.strings`):** Follows ISO 32000-1 §7.3.4.2 Table 3 by decoding `\\` inside `(...)` literal strings to a single backslash `\`. PHP v2.15.0 drops `\\` in `ElementString` and content-stream literal strings.
 - **PNG predictors in XRef streams (`xref.stream.png_predictor`):** Implements PNG Sub (11), Up (12), Average (13), and Paeth (14) strictly per RFC 2083 §6 / ISO 32000-1 §7.4.4.4 using reconstructed left/up/up-left bytes.
 - **Typed `TextMatrixEntry` and `MetadataValue`:** `Page::get_data_tm()` returns strongly typed `[f64; 6]` matrices instead of PHP's mixed string/number arrays.
 - **Typed errors (`PdfError`):** All failures return a `#[non_exhaustive]` `PdfError` enum rather than untyped PHP `\Exception` strings.
+
+## Incremental updates
+
+For incremental PDFs, the trailer’s `/Root` selects the catalog. A newer revision can replace or free an object. This can produce different pages from PHP when multiple catalogs remain in the file.

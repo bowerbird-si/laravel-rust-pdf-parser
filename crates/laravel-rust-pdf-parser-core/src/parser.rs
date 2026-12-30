@@ -57,9 +57,11 @@ impl Parser {
     ///
     /// PHP equivalent: `Parser::parseContent(string $content)`.
     pub fn parse_content(&self, content: &[u8]) -> Result<Document, PdfError> {
+        self.config.validate()?;
         let parsed = xref::parse_pdf(content, &self.config)?;
 
         let mut doc = Document::with_config(self.config.clone());
+        let mut work = parsed.work;
         doc.set_trailer(parsed.trailer);
 
         let objects = parsed
@@ -70,10 +72,15 @@ impl Parser {
             })
             .collect();
         doc.set_objects(objects);
+
+        work.details(&doc)?;
+        doc.work = std::sync::Arc::new(std::sync::Mutex::new(work));
         doc.init()?;
-        if let Err(err @ PdfError::LimitExceeded { .. }) = doc.get_pages() {
-            return Err(err);
-        }
+        doc.page_count = Some(match doc.get_pages() {
+            Ok(pages) => pages.len(),
+            Err(err @ PdfError::LimitExceeded { .. }) => return Err(err),
+            Err(_) => 0,
+        });
 
         Ok(doc)
     }
@@ -86,6 +93,7 @@ impl Parser {
     /// PHP equivalent: `Parser::parseFile(string $filename)`.
     pub fn parse_file(&self, path: impl AsRef<Path>) -> Result<Document, PdfError> {
         use std::io::Read;
+        self.config.validate()?;
         let file = std::fs::File::open(path)?;
         let limit = self.config.max_input_bytes();
         let end = if limit == 0 {

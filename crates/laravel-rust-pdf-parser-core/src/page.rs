@@ -22,7 +22,7 @@ pub struct Page<'doc> {
     doc: &'doc Document,
     id: ObjectId,
     page_number: usize,
-    inherited_fonts: std::sync::Arc<[(String, ObjectId)]>,
+    inherited_fonts: crate::document::PageFonts,
 }
 
 impl<'doc> Page<'doc> {
@@ -30,7 +30,7 @@ impl<'doc> Page<'doc> {
         doc: &'doc Document,
         id: ObjectId,
         page_number: usize,
-        inherited_fonts: std::sync::Arc<[(String, ObjectId)]>,
+        inherited_fonts: crate::document::PageFonts,
     ) -> Self {
         Self {
             doc,
@@ -106,7 +106,7 @@ impl<'doc> Page<'doc> {
             self.doc,
             xobj.id(),
             self.page_number,
-            self.effective_font_refs().into(),
+            self.effective_font_refs(),
         ))
     }
 
@@ -118,17 +118,7 @@ impl<'doc> Page<'doc> {
     #[must_use]
     pub fn get_fonts(&self) -> Vec<(String, &'doc Font)> {
         let pairs = self.effective_font_refs();
-        let mut out: Vec<(String, &'doc Font)> = Vec::new();
-        for (name, font_id) in pairs {
-            if let Some(font) = self.doc.get_font_by_id(font_id) {
-                insert_or_replace_pair(&mut out, name.clone(), font);
-                let cleaned = clean_numeric_key(&name);
-                if !cleaned.is_empty() && cleaned != name {
-                    insert_or_replace_pair(&mut out, cleaned, font);
-                }
-            }
-        }
-        out
+        resource_entries(&pairs, |id| self.doc.get_font_by_id(id))
     }
 
     /// Looks up a font on this page by exact resource name, falling back to the numeric-cleaned key.
@@ -136,36 +126,20 @@ impl<'doc> Page<'doc> {
     /// PHP equivalent: `Page::getFont(string $id)`.
     #[must_use]
     pub fn get_font(&self, id: &str) -> Option<&'doc Font> {
-        let fonts = self.get_fonts();
-        if let Some((_, f)) = fonts.iter().find(|(k, _)| k == id) {
-            return Some(*f);
-        }
-        let cleaned = clean_numeric_key(id);
-        if !cleaned.is_empty()
-            && let Some((_, f)) = fonts.iter().find(|(k, _)| k == &cleaned)
-        {
-            return Some(*f);
-        }
-        None
+        let fonts = self.effective_font_refs();
+        let key = fonts
+            .lookup
+            .get(id)
+            .or_else(|| fonts.lookup.get(&clean_numeric_key(id)))?;
+        self.doc.get_font_by_id(*key)
     }
-
     /// Returns the page's XObjects indexed by exact resource name and numeric-cleaned fallback key.
     ///
     /// PHP equivalent: `Page::getXObjects()`.
     #[must_use]
     pub fn get_xobjects(&self) -> Vec<(String, &'doc PdfObject)> {
-        let pairs = self.doc.extract_resource_xobjects(self.header());
-        let mut out: Vec<(String, &'doc PdfObject)> = Vec::new();
-        for (name, obj_id) in pairs {
-            if let Some(obj) = self.doc.get_object_by_id(obj_id) {
-                insert_or_replace_pair(&mut out, name.clone(), obj);
-                let cleaned = clean_numeric_key(&name);
-                if !cleaned.is_empty() && cleaned != name {
-                    insert_or_replace_pair(&mut out, cleaned, obj);
-                }
-            }
-        }
-        out
+        let pairs = self.doc.resources(self.id, false);
+        resource_entries(&pairs, |id| self.doc.get_object_by_id(id))
     }
 
     /// Looks up an XObject on this page by exact resource name.
@@ -173,10 +147,8 @@ impl<'doc> Page<'doc> {
     /// PHP equivalent: `Page::getXObject(string $id)`.
     #[must_use]
     pub fn get_xobject(&self, id: &str) -> Option<&'doc PdfObject> {
-        self.get_xobjects()
-            .into_iter()
-            .find(|(k, _)| k == id)
-            .map(|(_, obj)| obj)
+        let set = self.doc.resources(self.id, false);
+        self.doc.get_object_by_id(*set.lookup.get(id)?)
     }
 
     /// Extracts text from an XObject referenced by this page (`Form` XObjects return their
@@ -235,7 +207,7 @@ impl<'doc> Page<'doc> {
         };
         let resolver = PageResolver {
             page: self,
-            header: self.header(),
+            id: self.id,
             use_page_fallback_fonts: true,
             depth: 0,
         };
@@ -257,7 +229,7 @@ impl<'doc> Page<'doc> {
         };
         let resolver = PageResolver {
             page: self,
-            header: self.header(),
+            id: self.id,
             use_page_fallback_fonts: true,
             depth: 0,
         };
@@ -277,7 +249,7 @@ impl<'doc> Page<'doc> {
         };
         let resolver = PageResolver {
             page: self,
-            header: self.header(),
+            id: self.id,
             use_page_fallback_fonts: true,
             depth: 0,
         };
@@ -311,23 +283,53 @@ impl<'doc> Page<'doc> {
             .collect()
     }
 
-    fn effective_font_refs(&self) -> Vec<(String, ObjectId)> {
-        let own = self.doc.extract_resource_fonts(self.header());
-        if own.is_empty() {
-            self.inherited_fonts.to_vec()
+    fn effective_font_refs(&self) -> crate::document::PageFonts {
+        let own = self.doc.resources(self.id, true);
+        if own.pairs.is_empty() {
+            self.inherited_fonts.clone()
         } else {
             own
         }
     }
 
     // Account for every use of a stream, including indirect arrays, before concatenation.
-    pub(crate) fn charge_contents(&self, remaining: &mut usize) -> Result<(), crate::PdfError> {
+    pub(crate) fn charge_contents(
+        &self,
+        remaining: &mut usize,
+        work: &mut crate::budget::WorkBudget,
+    ) -> Result<(), crate::PdfError> {
+        let mut seen = HashSet::new();
+        let mut pending = vec![self.id];
+        while let Some(h) = pending.pop() {
+            for (_, id) in self.doc.resources(h, false).pairs.iter().map(|(k, id)| (k, *id)) {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Some(obj) = self.doc.get_object_by_id(id)
+                    && *obj.kind() == ObjectKind::FormXObject
+                {
+                    crate::budget::charge(&mut work.forms, 1, 10000, crate::LimitKind::Forms)?;
+                    let bytes = obj.content().unwrap_or_default();
+                    *remaining =
+                        remaining
+                            .checked_sub(bytes.len())
+                            .ok_or(crate::PdfError::LimitExceeded {
+                                kind: crate::LimitKind::TotalDecodedBytes,
+                                limit: self.doc.config().max_total_decoded_bytes(),
+                            })?;
+                    work.scan(bytes, false)?;
+                    pending.push(obj.id());
+                }
+            }
+        }
         let mut charge = |item: &crate::Element| {
-            let size = self
+            let bytes = self
                 .doc
                 .resolve_object(item)
                 .and_then(|o| o.content())
-                .map_or(0, <[u8]>::len);
+                .unwrap_or_default();
+            work.scan(bytes, false)?;
+            let size = bytes.len();
             *remaining = remaining
                 .checked_sub(size.max(1))
                 .ok_or(crate::PdfError::LimitExceeded {
@@ -342,7 +344,7 @@ impl<'doc> Page<'doc> {
                 charge(item)?;
             }
         } else if let Some(obj) = self.doc.resolve_object(contents) {
-            if obj.header().elements().first().is_some_and(|(key, _)| key == "0") {
+            if is_content_array(obj) {
                 for (_, item) in obj.header().elements() {
                     charge(item)?;
                 }
@@ -383,13 +385,7 @@ impl<'doc> Page<'doc> {
             Element::XRef(_) => {
                 let obj = self.doc.resolve_object(contents_el)?;
                 // Indirect object wrapping an array of stream references.
-                if !obj.header().is_empty()
-                    && obj
-                        .header()
-                        .elements()
-                        .iter()
-                        .all(|(k, v)| k.bytes().all(|b| b.is_ascii_digit()) && v.as_xref().is_some())
-                {
+                if is_content_array(obj) {
                     let mut combined = Vec::new();
                     for (_, item) in obj.header().elements() {
                         if let Some(sub) = self.doc.resolve_object(item)
@@ -418,7 +414,7 @@ impl<'doc> Page<'doc> {
         };
         let resolver = PageResolver {
             page: self,
-            header: xobj.header(),
+            id: xobj.id(),
             use_page_fallback_fonts: true,
             depth,
         };
@@ -429,23 +425,24 @@ impl<'doc> Page<'doc> {
 
 struct PageResolver<'a, 'doc> {
     page: &'a Page<'doc>,
-    header: &'doc Header,
+    id: ObjectId,
     use_page_fallback_fonts: bool,
     depth: usize,
 }
 
 impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
     fn default_font(&self) -> Font {
-        let own = self.page.doc.extract_resource_fonts(self.header);
-        if let Some((_, id)) = own.first()
+        let own = self.page.doc.resources(self.id, true);
+        if let Some((_, id)) = own.pairs.first()
             && let Some(font) = self.page.doc.get_font_by_id(*id)
         {
             return font.clone();
         }
         if self.use_page_fallback_fonts
-            && let Some((_, font)) = self.page.get_fonts().first()
+            && let Some((_, id)) = self.page.effective_font_refs().pairs.first()
+            && let Some(font) = self.page.doc.get_font_by_id(*id)
         {
-            return (*font).clone();
+            return font.clone();
         }
         self.page
             .doc
@@ -455,18 +452,13 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
     }
 
     fn font_by_name(&self, name: &str) -> Option<Font> {
-        let own = self.page.doc.extract_resource_fonts(self.header);
-        if let Some((_, id)) = own.iter().find(|(k, _)| k == name)
-            && let Some(font) = self.page.doc.get_font_by_id(*id)
+        let own = self.page.doc.resources(self.id, true);
+        if let Some(id) = own
+            .lookup
+            .get(name)
+            .or_else(|| own.lookup.get(&clean_numeric_key(name)))
         {
-            return Some(font.clone());
-        }
-        let cleaned = clean_numeric_key(name);
-        if !cleaned.is_empty()
-            && let Some((_, id)) = own.iter().find(|(k, _)| clean_numeric_key(k) == cleaned)
-            && let Some(font) = self.page.doc.get_font_by_id(*id)
-        {
-            return Some(font.clone());
+            return self.page.doc.get_font_by_id(*id).cloned();
         }
         if self.use_page_fallback_fonts {
             return self.page.get_font(name).cloned();
@@ -477,7 +469,15 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
     fn all_fonts(&self) -> Vec<Font> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (_, id) in self.page.doc.extract_resource_fonts(self.header) {
+        for id in self
+            .page
+            .doc
+            .resources(self.id, true)
+            .pairs
+            .iter()
+            .take(16)
+            .map(|(_, id)| *id)
+        {
             if seen.insert(id)
                 && let Some(font) = self.page.doc.get_font_by_id(id)
             {
@@ -485,7 +485,14 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
             }
         }
         if self.use_page_fallback_fonts {
-            for (_, id) in self.page.effective_font_refs() {
+            for id in self
+                .page
+                .effective_font_refs()
+                .pairs
+                .iter()
+                .take(16)
+                .map(|(_, id)| *id)
+            {
                 if seen.insert(id)
                     && let Some(font) = self.page.doc.get_font_by_id(id)
                 {
@@ -502,13 +509,10 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
         positional: bool,
         visited: &mut HashSet<ObjectId>,
     ) -> Option<String> {
-        let own_xobjs = self.page.doc.extract_resource_xobjects(self.header);
-        let obj = own_xobjs
-            .iter()
-            .find(|(k, _)| k == name)
-            .and_then(|(_, id)| self.page.doc.get_object_by_id(*id))
-            .or_else(|| self.page.get_xobject(name))?;
-
+        let own = self.page.doc.resources(self.id, false);
+        let fallback = self.page.doc.resources(self.page.id, false);
+        let id = own.lookup.get(name).or_else(|| fallback.lookup.get(name))?;
+        let obj = self.page.doc.get_object_by_id(*id)?;
         if *obj.kind() != ObjectKind::FormXObject {
             return None;
         }
@@ -522,16 +526,36 @@ impl<'a, 'doc> ContentResolver for PageResolver<'a, 'doc> {
     }
 }
 
-fn clean_numeric_key(name: &str) -> String {
+fn is_content_array(obj: &PdfObject) -> bool {
+    !obj.header().is_empty()
+        && obj
+            .header()
+            .elements()
+            .iter()
+            .all(|(k, v)| k.bytes().all(|b| b.is_ascii_digit()) && v.as_xref().is_some())
+}
+
+pub(crate) fn clean_numeric_key(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
         .collect()
 }
 
-fn insert_or_replace_pair<T>(vec: &mut Vec<(String, T)>, key: String, val: T) {
-    if let Some(existing) = vec.iter_mut().find(|(k, _)| k == &key) {
-        existing.1 = val;
-    } else {
-        vec.push((key, val));
+fn resource_entries<T>(
+    set: &crate::document::Resources,
+    resolve: impl Fn(ObjectId) -> Option<T>,
+) -> Vec<(String, T)> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for (name, _) in &set.pairs {
+        for key in [name.clone(), clean_numeric_key(name)] {
+            if !key.is_empty()
+                && seen.insert(key.clone())
+                && let Some(item) = set.lookup.get(&key).and_then(|id| resolve(*id))
+            {
+                result.push((key, item));
+            }
+        }
     }
+    result
 }
